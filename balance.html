@@ -4036,7 +4036,7 @@ function parseGTNum(s){
 }
 // parsea el desglose: cada línea de viaje empieza con dd/mm/aa y termina con el importe.
 // agrupa por mes de viaje; lee "TOTALES CLIENTE $" para verificar.
-function parseGTCargas(txt){
+function parseGTViejo(txt){
   const lines=txt.split(/\r\n|\r|\n/);
   const porMes={}; let total=0, totalCliente=null;
   // número de comprobante (clave para no duplicar): línea "COMPROBANTE N° : 00005270"
@@ -4060,7 +4060,49 @@ function parseGTCargas(txt){
     porMes[mesKey].viajes++;
     total=Math.round((total+monto)*100)/100;
   });
-  return {porMes,total,totalCliente,comprobante};
+  return {porMes,total,totalCliente,comprobante,formato:"viejo"};
+}
+// NUEVO sistema de GT: parte cada viaje en varios renglones cortos y corta la fecha en dos
+// (ej. "30/11/2" + "6" = 30/11/26); el importe del viaje (IMP.TOTAL) es el ULTIMO numero del bloque,
+// a veces pegado al numero anterior (ej. "2.930,00310.430,00"). Solo necesito fecha e importe por viaje.
+function parseGTNuevo(txt){
+  const comprobante=(txt.match(/COMPROBANTE[^\d\n]*(\d+)/i)||[])[1]||"";
+  const lines=txt.split(/\r\n|\r|\n/);
+  let ini=0, fin=lines.length;
+  for(let i=0;i<lines.length;i++){ if(/COMPROBANTE/i.test(lines[i])){ ini=i+1; break; } }   // zona de viajes:
+  for(let i=ini;i<lines.length;i++){ if(/TOTALES?\s+CLIENTE/i.test(lines[i])){ fin=i; break; } }  // entre comprobante y TOTALES
+  const S=lines.slice(ini,fin).join("");                  // une renglones -> reconstruye la fecha partida
+  const moneyRe=/\d{1,3}(?:\.\d{3})*,\d{2}/g;
+  const dateRe=/(\d{2})\/(\d{2})\/(\d{2})/g;
+  const fechas=[]; let m;
+  while((m=dateRe.exec(S))!==null){
+    const dd=+m[1], mm=+m[2];
+    if(mm>=1&&mm<=12&&dd>=1&&dd<=31) fechas.push({idx:m.index, mm:m[2], yy:m[3]});   // cada fecha valida = un viaje
+  }
+  const porMes={}; let total=0;
+  for(let i=0;i<fechas.length;i++){
+    const desde=fechas[i].idx, hasta=(i+1<fechas.length)?fechas[i+1].idx:S.length;
+    const nums=S.slice(desde,hasta).match(moneyRe);       // importes del bloque del viaje
+    if(!nums||!nums.length)continue;
+    const monto=parseGTNum(nums[nums.length-1]);           // el ULTIMO = IMP.TOTAL del viaje
+    if(!monto)continue;
+    const mesKey="20"+fechas[i].yy+"-"+fechas[i].mm;
+    if(!porMes[mesKey])porMes[mesKey]={monto:0,viajes:0};
+    porMes[mesKey].monto=Math.round((porMes[mesKey].monto+monto)*100)/100;
+    porMes[mesKey].viajes++;
+    total=Math.round((total+monto)*100)/100;
+  }
+  let totalCliente=null;                                   // IMP.TOTAL (sin IVA) = ultimo importe antes de "NETO"
+  const totReg=lines.slice(fin).join(" ").split(/NETO/i)[0];
+  const tn=totReg.match(moneyRe);
+  if(tn&&tn.length)totalCliente=parseGTNum(tn[tn.length-1]);
+  return {porMes,total,totalCliente,comprobante,formato:"nuevo"};
+}
+// detecta el formato: intenta el viejo; si no encuentra viajes (fechas partidas), usa el nuevo.
+function parseGTCargas(txt){
+  const v=parseGTViejo(txt);
+  if(Object.keys(v.porMes).length) return v;
+  return parseGTNuevo(txt);
 }
 // gasto de GT para un mes de viaje (suma de todas las facturas)
 function gtGastoMes(mes){
@@ -4684,11 +4726,17 @@ $("di_guardar").onclick=async ()=>{
   if(loadedA)itemsDeProv(compras.provNeto,"blanco");
   if(loadedB)itemsDeProv(pb.provNeto,"negro");
   // GT Cargas: desglose de ESTA factura (keyed por N° de comprobante). Validamos el comprobante acá.
-  let gtMsg="", gtObj=null, gtComp="";
+  let gtMsg="", gtObj=null, gtComp="", gtKey="";
   if(diarioTmp.gt){
     gtComp=(diarioTmp.gt.comprobante||"").trim();
     if(!gtComp){ gtMsg=" El desglose GT no se guardó: falta el N° de comprobante."; }
-    else { gtObj={comprobante:gtComp,facturaMes:mes,total:diarioTmp.gt.total,porMes:diarioTmp.gt.porMes}; }
+    else {
+      const sistema=(diarioTmp.gt.formato==="nuevo")?"gt2":"gt1";
+      // clave de gtCargas.json: el sistema NUEVO lleva prefijo "gt2-" para que un comprobante nuevo
+      // nunca pise a uno viejo con el mismo numero. Los viejos quedan con la clave = numero pelado.
+      gtKey=(sistema==="gt2")?("gt2-"+gtComp):gtComp;
+      gtObj={comprobante:gtComp,sistema,facturaMes:mes,total:diarioTmp.gt.total,porMes:diarioTmp.gt.porMes};
+    }
   }
   // tablas que toca este guardado → una sola transacción con rollback (todo o nada)
   const tablas=["impuestos"];
@@ -4730,7 +4778,7 @@ $("di_guardar").onclick=async ()=>{
       const cBR=imputarComision3(mes, vb.netoBr||0, "COM3BR", "BRENCHIO", "negro");
       if(cBR>0)com3Msg+=` Comisión Brenchio (${comision3Pct}%): ${money(cBR)}.`;
     }
-    if(gtObj) state.gtCargas[gtComp]=gtObj;
+    if(gtObj) state.gtCargas[gtKey]=gtObj;
   };
   const ok=await apiTx(tablas, aplicar);
   if(!ok){ showMsg("di_msg","err","No se pudo guardar. Quedó todo como antes; revisá la conexión y reintentá (no se cargó nada a medias)."); return; }
