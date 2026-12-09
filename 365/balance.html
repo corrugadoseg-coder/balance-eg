@@ -141,6 +141,8 @@ tr.rowB:hover > td{background:var(--bgB2)}
 .grid{display:grid;gap:14px}
 .f{display:flex;flex-direction:column;gap:6px}
 .f label{font-family:'IBM Plex Mono';font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink2);font-weight:600}
+.sum-hdr,.sum-lbl{font-family:'IBM Plex Mono';font-size:10.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink2);font-weight:600}
+.sum-liqnota{font-size:11.5px;color:#9a6b1f;margin-top:-2px}
 input,select{background:#fff;border:1px solid var(--edge);color:var(--ink);
   padding:11px 12px;border-radius:3px;font-family:'IBM Plex Sans';font-size:14px;width:100%;transition:.12s}
 input:focus,select:focus{outline:none;border-color:var(--gold);box-shadow:0 0 0 3px var(--goldL)}
@@ -753,16 +755,17 @@ body.solo-lectura #gasto_form_wrap{ display:none !important; }   /* formulario d
 
   <div class="card" id="ccss_estim_card">
     <h3>Estimador de Cargas Sociales (F.931)</h3>
-    <p class="lead">Estimado interno de <b>previsión y control</b> — no reemplaza el cálculo de la contadora. Estima el <b>total bruto del F.931 a pagar</b> (contribuciones patronales + retenciones al empleado + ART + Seguro de Vida), antes de la compensación con el impuesto al cheque. Cargá el <b>sueldo bruto</b> de cada empleado por período liquidado (quincena, mensual o vacaciones, tal cual figura en el recibo).</p>
+    <p class="lead">Estimado interno de <b>previsión y control</b> — no reemplaza el cálculo de la contadora. Estima el <b>total bruto del F.931 a pagar</b> (contribuciones patronales + retenciones al empleado + ART + Seguro de Vida), antes de la compensación con el impuesto al cheque. Toma solo el <b>bruto del recibo</b> que cargás en la ventana de cada empleado (Sueldos A), con su período. Abajo podés agregar a mano un renglón extra para casos excepcionales.</p>
     <div class="grid" style="grid-template-columns:auto;gap:14px;max-width:260px;margin-bottom:10px">
       <div class="f"><label>Mes</label><select id="cc_mes"></select></div>
     </div>
     <div class="grid" style="grid-template-columns:2fr 1fr 1fr auto;gap:10px;align-items:end;max-width:700px">
-      <div class="f"><label>Empleado</label><input id="cc_emp" list="cc_emp_list" placeholder="Nombre"><datalist id="cc_emp_list"></datalist></div>
+      <div class="f"><label>Empleado (renglón extra)</label><input id="cc_emp" list="cc_emp_list" placeholder="Nombre"><datalist id="cc_emp_list"></datalist></div>
       <div class="f"><label>Sueldo bruto (del recibo)</label><input id="cc_imp" class="mono" inputmode="decimal" placeholder="0"></div>
-      <div class="f"><label>Período</label><select id="cc_periodo"><option value="quincena">Quincena</option><option value="mensual">Mensual</option><option value="vacaciones">Vacaciones</option></select></div>
-      <div class="row-actions" style="margin:0"><button class="btn sm" id="cc_addlinea">Agregar</button></div>
+      <div class="f"><label>Período</label><select id="cc_periodo"><option value="quincena">Quincena</option><option value="mensual">Mensual</option><option value="vacaciones">Vacaciones</option><option value="sac">SAC</option><option value="liquidacion">Liquidación final</option></select></div>
+      <div class="row-actions" style="margin:0"><button class="btn sm" id="cc_addlinea">Agregar extra</button></div>
     </div>
+    <div id="cc_liqnota" class="sum-liqnota" style="display:none;margin-top:6px">Liquidación final: cargá solo el bruto sujeto a aportes (sin indemnización).</div>
     <div class="msg" id="cc_msg"></div>
     <div style="overflow-x:auto;margin-top:12px"><table id="cc_base_tbl"><tbody></tbody></table></div>
     <div class="grid" style="grid-template-columns:auto auto;gap:10px;align-items:end;max-width:460px;margin-top:14px">
@@ -785,39 +788,52 @@ body.solo-lectura #gasto_form_wrap{ display:none !important; }   /* formulario d
 
   <!-- Modal editar empleado/sueldo -->
   <div id="sum_overlay" style="display:none;position:fixed;inset:0;background:rgba(35,32,26,.55);z-index:1000;align-items:flex-start;justify-content:center;overflow-y:auto;padding:40px 16px">
-    <div style="background:var(--paper);border:1px solid var(--edge);border-radius:14px;max-width:620px;width:100%;padding:28px;box-shadow:0 20px 60px rgba(0,0,0,.25)">
+    <div style="background:var(--paper);border:1px solid var(--edge);border-radius:14px;max-width:680px;width:100%;padding:28px;box-shadow:0 20px 60px rgba(0,0,0,.25)">
       <h2 style="margin-top:0" id="sum_title">Sueldo del empleado</h2>
       <div class="grid" style="grid-template-columns:2fr 1fr">
         <div class="f"><label>Empleado</label><input id="sum_nombre"></div>
         <div class="f"><label>Modalidad</label><select id="sum_modalidad"><option value="mensual">Mensual</option><option value="quincenal">Quincenal</option></select></div>
       </div>
+      <label style="display:flex;gap:8px;align-items:center;cursor:pointer;margin:12px 0 0;text-transform:none;letter-spacing:0;font-family:'Spectral',serif;font-size:14px">
+        <input type="checkbox" id="sum_solosipa" style="width:auto;flex:none"> Solo SIPA (jubilado) — en el estimador F.931 aporta únicamente SIPA
+      </label>
+      <div id="sum_regnota" style="display:none;font-size:12px;color:var(--faint);margin-top:4px"></div>
       <div class="sectlabel" style="margin-top:16px;background:var(--bgA);padding:6px 10px;border-radius:6px;border-left:3px solid var(--lineA)">Sueldos A (blanco)</div>
+      <p style="font-size:12px;color:var(--faint);margin:6px 0 8px"><b>En mano</b>: lo que cobra (va al gasto del mes). <b>Bruto del recibo</b>: lo toma solo el Estimador F.931 (no suma al Balance).</p>
       <!-- mensual A -->
-      <div class="grid sum-mensual" style="grid-template-columns:1fr 1fr 1fr">
-        <div class="f"><label>Sueldo</label><input id="sum_depA" class="mono" inputmode="decimal" placeholder="0"></div>
-        <div class="f"><label>Vacaciones</label><input id="sum_vacA" class="mono" inputmode="decimal" placeholder="0"></div>
-        <div class="f"><label>SAC</label><input id="sum_sacA" class="mono" inputmode="decimal" placeholder="0"></div>
+      <div class="sum-mensual" style="display:grid;grid-template-columns:130px 1fr 1fr;gap:6px 10px;align-items:center">
+        <div></div><div class="sum-hdr">En mano</div><div class="sum-hdr">Bruto del recibo</div>
+        <div class="sum-lbl">Sueldo</div><input id="sum_depA" class="mono" inputmode="decimal" placeholder="0"><input id="sum_bDepA" class="mono" inputmode="decimal" placeholder="0">
+        <div class="sum-lbl">Vacaciones</div><input id="sum_vacA" class="mono" inputmode="decimal" placeholder="0"><input id="sum_bVacA" class="mono" inputmode="decimal" placeholder="0">
+        <div class="sum-lbl">SAC</div><input id="sum_sacA" class="mono" inputmode="decimal" placeholder="0"><input id="sum_bSacA" class="mono" inputmode="decimal" placeholder="0">
+        <div class="sum-lbl">Liquidación final</div><input id="sum_liqA" class="mono" inputmode="decimal" placeholder="0"><input id="sum_bLiqA" class="mono" inputmode="decimal" placeholder="0">
+        <div></div><div></div><div class="sum-liqnota">cargá solo el bruto sujeto a aportes (sin indemnización)</div>
       </div>
       <!-- quincenal A -->
-      <div class="grid sum-quincenal" style="grid-template-columns:1fr 1fr 1fr 1fr;display:none">
-        <div class="f"><label>Quincena 1</label><input id="sum_q1A" class="mono" inputmode="decimal" placeholder="0"></div>
-        <div class="f"><label>Quincena 2</label><input id="sum_q2A" class="mono" inputmode="decimal" placeholder="0"></div>
-        <div class="f"><label>Vacaciones</label><input id="sum_vacA2" class="mono" inputmode="decimal" placeholder="0"></div>
-        <div class="f"><label>SAC</label><input id="sum_sacA2" class="mono" inputmode="decimal" placeholder="0"></div>
+      <div class="sum-quincenal" style="display:none;grid-template-columns:130px 1fr 1fr;gap:6px 10px;align-items:center">
+        <div></div><div class="sum-hdr">En mano</div><div class="sum-hdr">Bruto del recibo</div>
+        <div class="sum-lbl">Quincena 1</div><input id="sum_q1A" class="mono" inputmode="decimal" placeholder="0"><input id="sum_bQ1A" class="mono" inputmode="decimal" placeholder="0">
+        <div class="sum-lbl">Quincena 2</div><input id="sum_q2A" class="mono" inputmode="decimal" placeholder="0"><input id="sum_bQ2A" class="mono" inputmode="decimal" placeholder="0">
+        <div class="sum-lbl">Vacaciones</div><input id="sum_vacA2" class="mono" inputmode="decimal" placeholder="0"><input id="sum_bVacA2" class="mono" inputmode="decimal" placeholder="0">
+        <div class="sum-lbl">SAC</div><input id="sum_sacA2" class="mono" inputmode="decimal" placeholder="0"><input id="sum_bSacA2" class="mono" inputmode="decimal" placeholder="0">
+        <div class="sum-lbl">Liquidación final</div><input id="sum_liqA2" class="mono" inputmode="decimal" placeholder="0"><input id="sum_bLiqA2" class="mono" inputmode="decimal" placeholder="0">
+        <div></div><div></div><div class="sum-liqnota">cargá solo el bruto sujeto a aportes (sin indemnización)</div>
       </div>
       <div class="sectlabel" style="margin-top:16px;background:var(--bgB);padding:6px 10px;border-radius:6px;border-left:3px solid var(--lineB)">Sueldos B (mano)</div>
       <!-- mensual B -->
-      <div class="grid sum-mensual" style="grid-template-columns:1fr 1fr 1fr">
+      <div class="grid sum-mensual" style="grid-template-columns:1fr 1fr 1fr 1fr;align-items:end">
         <div class="f"><label>Mano</label><input id="sum_manoB" class="mono" inputmode="decimal" placeholder="0"></div>
         <div class="f"><label>Vacaciones</label><input id="sum_vacB" class="mono" inputmode="decimal" placeholder="0"></div>
         <div class="f"><label>SAC</label><input id="sum_sacB" class="mono" inputmode="decimal" placeholder="0"></div>
+        <div class="f"><label>Liquidación final</label><input id="sum_liqB" class="mono" inputmode="decimal" placeholder="0"></div>
       </div>
       <!-- quincenal B -->
-      <div class="grid sum-quincenal" style="grid-template-columns:1fr 1fr 1fr 1fr;display:none">
+      <div class="grid sum-quincenal" style="grid-template-columns:repeat(5,1fr);align-items:end;display:none">
         <div class="f"><label>Quincena 1</label><input id="sum_q1B" class="mono" inputmode="decimal" placeholder="0"></div>
         <div class="f"><label>Quincena 2</label><input id="sum_q2B" class="mono" inputmode="decimal" placeholder="0"></div>
         <div class="f"><label>Vacaciones</label><input id="sum_vacB2" class="mono" inputmode="decimal" placeholder="0"></div>
         <div class="f"><label>SAC</label><input id="sum_sacB2" class="mono" inputmode="decimal" placeholder="0"></div>
+        <div class="f"><label>Liquidación final</label><input id="sum_liqB2" class="mono" inputmode="decimal" placeholder="0"></div>
       </div>
       <input type="hidden" id="sum_id">
       <div class="msg" id="sum_msg"></div>
@@ -1289,7 +1305,7 @@ let ccssRegimen={};                          // { "apellido":"noaporta" | "solos
 // (repo público). Se leen de config.json (privado, SharePoint): claves empleadosBase y empleadosMensuales.
 let empBase=[];
 let empMensuales=[];
-let ccssBase={};                             // { "2026-09":[{empleado,importe,periodo:"quincena"|"mensual"|"vacaciones"}] }
+let ccssBase={};                             // { "2026-09":[{empleado,importe,periodo,extra?}] } · extra:true = renglón extra a mano (sistema nuevo); sin extra = cargado con el sistema viejo
 let ccssOficial={};                          // { "2026-09": importe F.931 oficial }
 /* Subcategoría por proveedor: agrupa renglones bajo una subcategoría dentro de su rubro en el
    desglose del Balance (ej. "Comisiones" en Gastos de Administración). Clave = proveedor en
@@ -3244,8 +3260,8 @@ $("eds_save").onclick=async ()=>{
 
 /* ===== SUELDOS, CCSS Y SINDICATO ===== */
 // Empleados base: ver empBase/empMensuales (se leen de config.json, privado).
-function totA(s){ return (s.depA||0)+(s.q1A||0)+(s.q2A||0)+(s.vacA||0)+(s.sacA||0); }
-function totB(s){ return (s.manoB||0)+(s.q1B||0)+(s.q2B||0)+(s.vacB||0)+(s.sacB||0); }
+function totA(s){ return (s.depA||0)+(s.q1A||0)+(s.q2A||0)+(s.vacA||0)+(s.sacA||0)+(s.liqA||0); }
+function totB(s){ return (s.manoB||0)+(s.q1B||0)+(s.q2B||0)+(s.vacB||0)+(s.sacB||0)+(s.liqB||0); }
 function renderSueldos(){
   const sel=$("su_mes");
   const arr=mesesSelector(state.sueldos.map(s=>s.mes));
@@ -3287,8 +3303,8 @@ function drawSueldos(){
   const totalA=emps.reduce((a,s)=>a+totA(s),0);
   const totalB=emps.reduce((a,s)=>a+totB(s),0);
   $("su_resumen").innerHTML=
-    `<div class="led" style="background:var(--bgA);border-color:var(--lineA)"><div class="l">Total A (blanco)</div><div class="v">${money0(totalA)}</div><div class="sub">depositado + vac + SAC</div></div>
-     <div class="led" style="background:var(--bgB);border-color:var(--lineB)"><div class="l">Total B (mano)</div><div class="v">${money0(totalB)}</div><div class="sub">mano + vac + SAC</div></div>
+    `<div class="led" style="background:var(--bgA);border-color:var(--lineA)"><div class="l">Total A (blanco)</div><div class="v">${money0(totalA)}</div><div class="sub">depositado + vac + SAC + liq. final</div></div>
+     <div class="led" style="background:var(--bgB);border-color:var(--lineB)"><div class="l">Total B (mano)</div><div class="v">${money0(totalB)}</div><div class="sub">mano + vac + SAC + liq. final</div></div>
      <div class="led" style="border-color:var(--gold)"><div class="l">Total A+B</div><div class="v">${money0(totalA+totalB)}</div><div class="sub">sueldos del mes</div></div>`;
   drawCCSS();
   if(typeof sueldoDetalleAbierto!=="undefined" && sueldoDetalleAbierto && $("su_detalle_box")){
@@ -3339,10 +3355,12 @@ function sueldoDetalleHTML(mes,paraImprimir){
       <td class="num" style="background:var(--bgA)">${q2a}</td>
       <td class="num" style="background:var(--bgA)">${f(s.vacA)}</td>
       <td class="num" style="background:var(--bgA)">${f(s.sacA)}</td>
+      <td class="num" style="background:var(--bgA)">${f(s.liqA)}</td>
       <td class="num" style="background:var(--bgB)">${q1b}</td>
       <td class="num" style="background:var(--bgB)">${q2b}</td>
       <td class="num" style="background:var(--bgB)">${f(s.vacB)}</td>
       <td class="num" style="background:var(--bgB)">${f(s.sacB)}</td>
+      <td class="num" style="background:var(--bgB)">${f(s.liqB)}</td>
       <td class="num"><b>${money(totA(s)+totB(s))}</b></td>
     </tr>`;
   });
@@ -3354,16 +3372,18 @@ function sueldoDetalleHTML(mes,paraImprimir){
       <th class="num" style="background:var(--bgA2)">Q2 A</th>
       <th class="num" style="background:var(--bgA2)">Vac A</th>
       <th class="num" style="background:var(--bgA2)">SAC A</th>
+      <th class="num" style="background:var(--bgA2)">Liq. final A</th>
       <th class="num" style="background:var(--bgB2)">Q1 / Mano B</th>
       <th class="num" style="background:var(--bgB2)">Q2 B</th>
       <th class="num" style="background:var(--bgB2)">Vac B</th>
       <th class="num" style="background:var(--bgB2)">SAC B</th>
+      <th class="num" style="background:var(--bgB2)">Liq. final B</th>
       <th class="num">Total</th>
     </tr>
     ${rows}
     <tr class="tot"><td class="l"><b>Totales</b></td><td></td>
-      <td class="num" colspan="4" style="background:var(--bgA2)"><b>${money(totalA)}</b></td>
-      <td class="num" colspan="4" style="background:var(--bgB2)"><b>${money(totalB)}</b></td>
+      <td class="num" colspan="5" style="background:var(--bgA2)"><b>${money(totalA)}</b></td>
+      <td class="num" colspan="5" style="background:var(--bgB2)"><b>${money(totalB)}</b></td>
       <td class="num"><b>${money(totalA+totalB)}</b></td></tr>
   </tbody></table>`;
   const ccss=state.sueldos.filter(s=>s.mes===mes && s.tipo==="ccss");
@@ -3429,14 +3449,14 @@ $("su_seed").onclick=async ()=>{
   if(!empBase.length){showMsg("su_msg","err","No hay lista de empleados base en la configuración (config.json). No se cargó nada.");return;}
   const faltan=empBase.filter(n=>!existentes.has(n.toLowerCase()));
   if(!faltan.length){showMsg("su_msg","ok","Ya están todos los empleados.");return;}
-  const nuevos=faltan.map(n=>({id:uid(),mes,tipo:"empleado",modalidad:empMensuales.includes(n.toLowerCase())?"mensual":"quincenal",nombre:n,depA:0,q1A:0,q2A:0,vacA:0,sacA:0,manoB:0,q1B:0,q2B:0,vacB:0,sacB:0,monto:0,obs:"",gastoIdA:"",gastoIdB:""}));
+  const nuevos=faltan.map(n=>({id:uid(),mes,tipo:"empleado",modalidad:empMensuales.includes(n.toLowerCase())?"mensual":"quincenal",nombre:n,depA:0,q1A:0,q2A:0,vacA:0,sacA:0,liqA:0,manoB:0,q1B:0,q2B:0,vacB:0,sacB:0,liqB:0,monto:0,obs:"",gastoIdA:"",gastoIdB:""}));
   nuevos.forEach(n=>state.sueldos.push(n));
   drawSueldos();
   for(const n of nuevos){ await apiPost(Object.assign({action:"setSueldo"},n)); }
 };
 $("su_addemp").onclick=()=>{
   const mes=$("su_mes").value;
-  const nuevo={id:uid(),mes,tipo:"empleado",modalidad:"mensual",nombre:"",depA:0,q1A:0,q2A:0,vacA:0,sacA:0,manoB:0,q1B:0,q2B:0,vacB:0,sacB:0,monto:0,obs:"",gastoIdA:"",gastoIdB:""};
+  const nuevo={id:uid(),mes,tipo:"empleado",modalidad:"mensual",nombre:"",depA:0,q1A:0,q2A:0,vacA:0,sacA:0,liqA:0,manoB:0,q1B:0,q2B:0,vacB:0,sacB:0,liqB:0,monto:0,obs:"",gastoIdA:"",gastoIdB:""};
   state.sueldos.push(nuevo);
   abrirEditSueldo(nuevo.id);
 };
@@ -3460,11 +3480,26 @@ function abrirEditSueldo(id){
   $("sum_manoB").value=s.manoB||""; $("sum_vacB").value=s.vacB||""; $("sum_sacB").value=s.sacB||"";
   $("sum_q1A").value=s.q1A||""; $("sum_q2A").value=s.q2A||""; $("sum_vacA2").value=s.vacA||""; $("sum_sacA2").value=s.sacA||"";
   $("sum_q1B").value=s.q1B||""; $("sum_q2B").value=s.q2B||""; $("sum_vacB2").value=s.vacB||""; $("sum_sacB2").value=s.sacB||"";
+  $("sum_liqA").value=s.liqA||""; $("sum_liqA2").value=s.liqA||""; $("sum_liqB").value=s.liqB||""; $("sum_liqB2").value=s.liqB||"";
+  // bruto del recibo (solo A) → lo toma el Estimador F.931
+  $("sum_bDepA").value=s.brDepA||""; $("sum_bQ1A").value=s.brQ1A||""; $("sum_bQ2A").value=s.brQ2A||"";
+  $("sum_bVacA").value=s.brVacA||""; $("sum_bVacA2").value=s.brVacA||""; $("sum_bSacA").value=s.brSacA||""; $("sum_bSacA2").value=s.brSacA||"";
+  $("sum_bLiqA").value=s.brLiqA||""; $("sum_bLiqA2").value=s.brLiqA||"";
+  sumMostrarRegimen(s.nombre);
   sumToggleModalidad();
   hideMsg("sum_msg");
   $("sum_overlay").style.display="flex";
 }
 $("sum_modalidad").addEventListener("change",sumToggleModalidad);
+/* Casilla "Solo SIPA": es un dato del EMPLEADO (vale para todos los meses). Se guarda en el mismo
+   régimen que usa el estimador (ccssRegimen). "No aporta" se maneja en la tabla del estimador. */
+function sumMostrarRegimen(nombre){
+  const reg=nombre?regimenDe(nombre):"completo";
+  const cb=$("sum_solosipa"), nota=$("sum_regnota");
+  cb.checked=(reg==="solosipa"); cb.disabled=(reg==="noaporta");
+  if(reg==="noaporta"){ nota.style.display="block"; nota.textContent="Régimen: No aporta (excluido del estimador). Se cambia en Parámetros → Régimen por empleado."; }
+  else { nota.style.display="none"; nota.textContent=""; }
+}
 function sueldoCancelar(){
   const s=state.sueldos.find(x=>x.id===$("sum_id").value);
   if(s && !s.nombre && !totA(s) && !totB(s)){ state.sueldos=state.sueldos.filter(x=>x.id!==s.id); }
@@ -3481,16 +3516,29 @@ $("sum_save").onclick=async ()=>{
     s.vacA=parseNum($("sum_vacA2").value)||0; s.sacA=parseNum($("sum_sacA2").value)||0;
     s.q1B=parseNum($("sum_q1B").value)||0; s.q2B=parseNum($("sum_q2B").value)||0;
     s.vacB=parseNum($("sum_vacB2").value)||0; s.sacB=parseNum($("sum_sacB2").value)||0;
-    s.depA=0; s.manoB=0;
+    s.liqA=parseNum($("sum_liqA2").value)||0; s.liqB=parseNum($("sum_liqB2").value)||0;
+    s.brQ1A=parseNum($("sum_bQ1A").value)||0; s.brQ2A=parseNum($("sum_bQ2A").value)||0;
+    s.brVacA=parseNum($("sum_bVacA2").value)||0; s.brSacA=parseNum($("sum_bSacA2").value)||0; s.brLiqA=parseNum($("sum_bLiqA2").value)||0;
+    s.depA=0; s.manoB=0; s.brDepA=0;
   } else {
     s.depA=parseNum($("sum_depA").value)||0; s.vacA=parseNum($("sum_vacA").value)||0; s.sacA=parseNum($("sum_sacA").value)||0;
     s.manoB=parseNum($("sum_manoB").value)||0; s.vacB=parseNum($("sum_vacB").value)||0; s.sacB=parseNum($("sum_sacB").value)||0;
-    s.q1A=0; s.q2A=0; s.q1B=0; s.q2B=0;
+    s.liqA=parseNum($("sum_liqA").value)||0; s.liqB=parseNum($("sum_liqB").value)||0;
+    s.brDepA=parseNum($("sum_bDepA").value)||0;
+    s.brVacA=parseNum($("sum_bVacA").value)||0; s.brSacA=parseNum($("sum_bSacA").value)||0; s.brLiqA=parseNum($("sum_bLiqA").value)||0;
+    s.q1A=0; s.q2A=0; s.q1B=0; s.q2B=0; s.brQ1A=0; s.brQ2A=0;
   }
+  // régimen "Solo SIPA" (dato del empleado; no toca "No aporta")
+  { const k=s.nombre.trim().toLowerCase(), actual=regimenDe(s.nombre), cb=$("sum_solosipa");
+    if(actual!=="noaporta"){
+      const quiere=cb.checked?"solosipa":"completo";
+      if(quiere!==actual){ ccssRegimen[k]=quiere; saveCcss("ccssRegimen",ccssRegimen); }
+    } }
   const alBalance=$("su_albalance").checked;
   await sueldoAlBalance(s,alBalance);
   $("sum_overlay").style.display="none";
   drawSueldos();
+  if(typeof renderCcssTab==="function")renderCcssTab();   // el estimador toma los brutos al instante
   await apiPost(Object.assign({action:"setSueldo"},s));
   showMsg("su_msg","ok",`Sueldo de "${s.nombre}" guardado.`);
 };
@@ -3608,7 +3656,8 @@ function ccssEmpleadosLista(){
    · quincena/mensual → base rem. = bruto − bono no rem.; base imponible = base rem. − detracción.
    · vacaciones       → sin bono no rem. y sin detracción: TODA contribución va sobre el bruto. */
 function ccssBasesLinea(bruto, periodo, p){
-  if(periodo==="vacaciones") return {baseRem:bruto, baseImp:bruto, detrac:0};
+  // vacaciones, SAC y liquidación final: todo sobre el bruto (sin bono no rem. ni detracción)
+  if(periodo==="vacaciones"||periodo==="sac"||periodo==="liquidacion") return {baseRem:bruto, baseImp:bruto, detrac:0};
   const det=(periodo==="mensual" ? (p.detrac*2) : p.detrac);
   const baseRem=Math.max(0, bruto-(p.noRem||0));
   return {baseRem, baseImp:Math.max(0, baseRem-det), detrac:det};
@@ -3616,10 +3665,34 @@ function ccssBasesLinea(bruto, periodo, p){
 /* Estimado del mes. Acumula por contribución respetando el régimen de cada empleado.
    filasComp = contribuciones patronales; filasRet = retenciones al empleado; filasEstim = ART + Seguro de Vida.
    aPagar = total bruto del F.931 estimado (patronales + retenciones + ART + Seguro de Vida). */
+/* Renglones del estimador para un mes:
+   · "sueldo": el bruto del recibo cargado en la ventana de cada empleado (Sueldos A).
+   · "extra":  renglón agregado a mano en el estimador (sistema nuevo).
+   · "viejo":  renglón cargado con el sistema anterior. Cuenta igual que siempre, SALVO que ese
+               empleado ya tenga bruto en la ventana ese mes: ahí queda "reemplazado" (no suma dos veces).
+   Nada se borra ni se migra: los meses viejos dan exactamente lo mismo que antes. */
+const CCSS_BR_CAMPOS=[["brQ1A","quincena","Quincena 1"],["brQ2A","quincena","Quincena 2"],["brDepA","mensual","Sueldo"],
+  ["brVacA","vacaciones","Vacaciones"],["brSacA","sac","SAC"],["brLiqA","liquidacion","Liquidación final"]];
+function ccssLineasMes(mes){
+  mes=normMes(mes)||mes;
+  const out=[], conBruto=new Set();
+  state.sueldos.filter(s=>normMes(s.mes)===mes && s.tipo==="empleado" && s.nombre).forEach(s=>{
+    CCSS_BR_CAMPOS.forEach(([campo,periodo,concepto])=>{
+      const v=+s[campo]||0;
+      if(v>0){ out.push({empleado:s.nombre,importe:v,periodo,concepto,origen:"sueldo",sueldoId:s.id}); conBruto.add(s.nombre.trim().toLowerCase()); }
+    });
+  });
+  (ccssBase[mes]||[]).forEach((l,i)=>{
+    const origen=l.extra?"extra":"viejo";
+    const reemplazada=(origen==="viejo" && conBruto.has((l.empleado||"").trim().toLowerCase()));
+    out.push(Object.assign({},l,{origen,idx:i,reemplazada}));
+  });
+  return out;
+}
 function ccssEstimado(mes){
   mes=normMes(mes)||mes;
   const p=ccssParams;
-  const todas=(ccssBase[mes]||[]);
+  const todas=ccssLineasMes(mes).filter(l=>!l.reemplazada);
   let sipa=0,pami=0,fne=0,asig=0,anssal=0,os=0,art=0;
   let retJub=0,retINSSJP=0,retOS=0;              // retenciones al empleado (aportes que van al F.931)
   let bruto=0, baseRemTot=0, baseImpTot=0, detraccion=0, nLineas=0, nExcl=0;
@@ -3672,7 +3745,8 @@ function ccssEstimado(mes){
 }
 function renderCcssTab(){
   const sel=$("cc_mes"); if(!sel)return;
-  const arr=mesesSelector(Object.keys(ccssBase));
+  const mesesBr=state.sueldos.filter(s=>s.tipo==="empleado" && CCSS_BR_CAMPOS.some(([c])=>(+s[c]||0)>0)).map(s=>normMes(s.mes));
+  const arr=mesesSelector(Object.keys(ccssBase).concat(mesesBr));
   const prev=normMes(sel.value);
   sel.innerHTML=arr.map(m=>`<option value="${m}">${ymLabel(m)}</option>`).join("");
   sel.value=arr.includes(prev)?prev:(arr.length?arr[arr.length-1]:curMonthISO());
@@ -3704,16 +3778,22 @@ function renderCcssRegimen(){
 function drawCcss(){
   const mes=normMes($("cc_mes").value);
   const tb=$("cc_base_tbl").querySelector("tbody");
-  const lineas=ccssBase[mes]||[];
-  const perLbl={quincena:"Quincena",mensual:"Mensual",vacaciones:"Vacaciones"};
+  const lineas=ccssLineasMes(mes);
+  const perLbl={quincena:"Quincena",mensual:"Mensual",vacaciones:"Vacaciones",sac:"SAC",liquidacion:"Liquidación final"};
+  const origChip={sueldo:'<span class="chipTipo a">desde Sueldos</span>',extra:'<span class="chipTipo" style="background:#fdf6e3;color:#9a6b1f">extra a mano</span>',viejo:'<span class="chipTipo" style="background:#eee;color:#777">cargado antes</span>'};
   const regChip={solosipa:'<span class="chipTipo" style="background:#eef3fb;color:#4a6fa5">solo SIPA</span>',noaporta:'<span class="chipTipo" style="background:#eee;color:#999">no aporta</span>'};
   if(!lineas.length){
-    tb.innerHTML=`<tr><td colspan="4"><div class="empty">Sin líneas cargadas para ${ymLabel(mes)}. Agregá el sueldo bruto por empleado y período.</div></td></tr>`;
+    tb.innerHTML=`<tr><td colspan="5"><div class="empty">Sin sueldos brutos para ${ymLabel(mes)}. Cargá el bruto del recibo en la ventana de cada empleado (Sueldos A).</div></td></tr>`;
   } else {
-    let h=`<tr><th class="l">Empleado</th><th class="l">Período</th><th class="num">Sueldo bruto</th><th></th></tr>`;
-    lineas.forEach((l,i)=>{ const reg=regimenDe(l.empleado);
-      h+=`<tr><td class="l">${l.empleado||"—"} ${regChip[reg]||""}</td><td class="l">${perLbl[l.periodo]||"Quincena"}</td><td class="num">${money(parseNum(l.importe)||0)}</td><td><button class="del" data-ccdel="${i}">✕</button></td></tr>`; });
+    let h=`<tr><th class="l">Empleado</th><th class="l">Período</th><th class="l">Origen</th><th class="num">Sueldo bruto</th><th></th></tr>`;
+    lineas.forEach(l=>{ const reg=regimenDe(l.empleado);
+      const per=(l.origen==="sueldo" && l.concepto!==perLbl[l.periodo]) ? `${perLbl[l.periodo]} <span style="color:var(--faint);font-size:11px">(${l.concepto})</span>` : (perLbl[l.periodo]||"Quincena");
+      const st=l.reemplazada?' style="text-decoration:line-through;color:var(--faint)"':'';
+      const orig=origChip[l.origen]+(l.reemplazada?' <span style="font-size:11px;color:var(--faint)">reemplazado por el bruto de la ventana</span>':'');
+      const acc=l.origen==="sueldo" ? `<button class="del" data-ccedsu="${l.sueldoId}" title="Editar en la ventana del empleado">✎</button>` : `<button class="del" data-ccdel="${l.idx}">✕</button>`;
+      h+=`<tr><td class="l"${st}>${l.empleado||"—"} ${regChip[reg]||""}</td><td class="l"${st}>${per}</td><td class="l">${orig}</td><td class="num"${st}>${money(parseNum(l.importe)||0)}</td><td>${acc}</td></tr>`; });
     tb.innerHTML=h;
+    tb.querySelectorAll("[data-ccedsu]").forEach(b=>b.onclick=()=>abrirEditSueldo(b.dataset.ccedsu));
     tb.querySelectorAll("[data-ccdel]").forEach(b=>b.onclick=()=>{
       const i=+b.dataset.ccdel; if(!confirm("¿Borrar esta línea?"))return;
       ccssBase[mes].splice(i,1); if(!ccssBase[mes].length)delete ccssBase[mes];
@@ -3757,7 +3837,7 @@ function drawCcssEstim(mes){
       <tr><td class="l">Lo que terminaste pagando (F.931 bruto, antes de imp. al cheque)</td><td class="num">${of?money(of):"—"}</td></tr>
       ${dif!==null?`<tr><td class="l">Diferencia (estimado − pagado)</td><td class="num" style="color:${Math.abs(dif)<1?'var(--green)':'var(--red)'}">${money(dif)}</td></tr>`:""}
     </tbody></table>
-    <small class="note">Estimado de previsión y control; no reemplaza el cálculo oficial de la contadora. Estima el <b>total bruto del F.931</b> (contribuciones + retenciones + ART + Seguro de Vida), <b>antes</b> de la compensación con el impuesto al cheque (esa compensación se maneja aparte, en Imp. al cheque, y no se resta acá). Se carga el <b>sueldo bruto</b> del recibo por período (quincena, mensual o vacaciones): en quincena/mensual la app resta el bono no remunerativo y la detracción; en <b>vacaciones</b> calcula todo sobre el bruto. Cada empleado se estima según su <b>régimen</b>. Las retenciones (incluida INSSJP/Ley 19.032) van sobre la base remunerativa, sin detracción. No incluye FFEP, impuesto al cheque ni "Capacitación Técnica y Sindical".</small>`;
+    <small class="note">Estimado de previsión y control; no reemplaza el cálculo oficial de la contadora. Estima el <b>total bruto del F.931</b> (contribuciones + retenciones + ART + Seguro de Vida), <b>antes</b> de la compensación con el impuesto al cheque (esa compensación se maneja aparte, en Imp. al cheque, y no se resta acá). Toma el <b>sueldo bruto</b> del recibo por período (quincena, mensual, vacaciones, SAC o liquidación final): en quincena/mensual la app resta el bono no remunerativo y la detracción; en <b>vacaciones, SAC y liquidación final</b> calcula todo sobre el bruto. El Seguro de Vida se cuenta una vez por empleado en el mes, aunque tenga varios conceptos. Cada empleado se estima según su <b>régimen</b>. Las retenciones (incluida INSSJP/Ley 19.032) van sobre la base remunerativa, sin detracción. No incluye FFEP, impuesto al cheque ni "Capacitación Técnica y Sindical".</small>`;
 }
 if($("cc_addlinea"))$("cc_addlinea").onclick=()=>{
   const mes=normMes($("cc_mes").value);
@@ -3767,14 +3847,15 @@ if($("cc_addlinea"))$("cc_addlinea").onclick=()=>{
   if(!empleado){showMsg("cc_msg","learn","Poné el nombre del empleado.");return;}
   if(!importe){showMsg("cc_msg","learn","Poné el sueldo bruto del recibo.");return;}
   if(!ccssBase[mes])ccssBase[mes]=[];
-  ccssBase[mes].push({empleado,importe,periodo});
+  ccssBase[mes].push({empleado,importe,periodo,extra:true});
   saveCcss("ccssBase",ccssBase);
   $("cc_emp").value=""; $("cc_imp").value=""; $("cc_emp").focus();
   const dl=$("cc_emp_list"); if(dl)dl.innerHTML=ccssEmpleadosLista().map(n=>`<option value="${n}">`).join("");
   renderCcssRegimen();   // el empleado nuevo aparece en la tabla de régimen
-  showMsg("cc_msg","ok",`Agregado: ${empleado} · ${periodo} · ${money(importe)}.`);
+  showMsg("cc_msg","ok",`Agregado: ${empleado} · ${({quincena:"Quincena",mensual:"Mensual",vacaciones:"Vacaciones",sac:"SAC",liquidacion:"Liquidación final"})[periodo]||periodo} · ${money(importe)}.`);
   drawCcss();
 };
+if($("cc_periodo"))$("cc_periodo").addEventListener("change",()=>{ $("cc_liqnota").style.display=$("cc_periodo").value==="liquidacion"?"block":"none"; });
 if($("cc_oficial_save"))$("cc_oficial_save").onclick=()=>{
   const mes=normMes($("cc_mes").value);
   const v=parseNum($("cc_oficial").value)||0;
