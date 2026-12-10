@@ -1707,17 +1707,6 @@ async function compararConGoogle(execUrl){
     return {t, ok:difs.length===0, n, difs};
   });
 }
-/* números de control: réplica de la suma del Balance (TOTAL GASTOS del mes por tipo) */
-function totalGastosMes(mes, bn){
-  mes=normMes(mes); let tot=0;
-  state.gastos.filter(g=>ym(g.fecha)===mes).forEach(g=>{ tot+=gastoVal(g,bn); });
-  gastosInformeExpandido().filter(g=>normMes(g.mes)===mes).forEach(g=>{
-    const esNegro=(g.tipo==="negro");
-    if(bn==="total" || (bn==="blanco"&&!esNegro) || (bn==="negro"&&esNegro)) tot+=g.monto||0;
-  });
-  if(bn!=="negro"){ const imp=impuestosDelMes(mes); if(imp.aPagar>0)tot+=imp.aPagar; const gt=gtGastoMes(mes); if(gt.monto>0)tot+=gt.monto; }
-  return Math.round(tot*100)/100;
-}
 
 /* ---- init UI ---- */
 function initSelects(){
@@ -2107,8 +2096,66 @@ function renderVentas(){
 /* ---- helpers de cálculo ---- */
 function gastoVal(g,bn){ if(bn==="total")return g.monto; return g.bn===bn?g.monto:0; }
 function ventaVal(k,bn){ const v=state.ventas[k]; if(!v)return 0; if(bn==="total")return v.blanco+v.negro; return v[bn]||0; }
+/* =====================================================================
+   FUENTE ÚNICA DE GASTOS. Todo gasto del balance sale de acá, y una sola vez:
+     1) informes (compras = Tipo A, parte B = Tipo B), ya repartidos en cuotas
+     2) cargados a mano (state.gastos: facturas, sueldos, CCSS, servicios, impositivos)
+     3) IVA e IIBB "al contador" A PAGAR → rubro IMPOSITIVO, Tipo A, en el MES DE ORIGEN
+        (el número del contador, nunca el estimado de la app; lo a favor no es gasto)
+     4) GT Cargas: neto de flete repartido por mes de viaje → Tipo A
+   Balance mensual, Resumen anual, Informes, Excel y Datos leen SOLO de acá: así un mes da
+   lo mismo en todas las pantallas y el año es la suma exacta de sus meses.
+   Cada partida: {mes, fecha, origen, prov, rubro, sub, bn:"blanco"|"negro", monto, iva, piva, piibb,
+                  detNombre (renglón del desglose del Balance; null = sin detalle), detSub (subcategoría)}
+   ===================================================================== */
+function _MES_OK(m){ return /^\d{4}-\d{2}$/.test(m||""); }
+function partidasGasto(){
+  const out=[];
+  // 1) informes
+  gastosInformeExpandido().forEach(x=>{
+    const mes=normMes(x.mes); if(!_MES_OK(mes))return;
+    const bn=x.tipo==="negro"?"negro":"blanco";
+    out.push({mes, fecha:mes+"-01", origen:"informe", prov:x.prov||"", rubro:x.rubro,
+      sub:(bn==="negro"?"Parte B":"Compras")+(x.cuota>0?` (cuota ${x.cuota}/${x.cuotas})`:""),
+      bn, monto:x.monto||0, iva:0, piva:0, piibb:0,
+      detNombre:x.prov?provCuotaLabel(x):null, detSub:x.prov?subDeProveedor(x.prov):""});
+  });
+  // 2) a mano (todo lo que no es "negro" cuenta como Tipo A)
+  state.gastos.forEach(g=>{
+    const mes=ym(g.fecha); if(!_MES_OK(mes))return;
+    out.push({mes, fecha:fechaCorta(g.fecha), origen:"manual", prov:g.prov||"", rubro:g.rubro, sub:g.sub||"",
+      bn:g.bn==="negro"?"negro":"blanco", monto:g.monto||0, iva:g.iva||0, piva:g.piva||0, piibb:g.piibb||0,
+      detNombre:(g.prov||g.sub||"(sin nombre)"), detSub:subDeItem(g.prov,g.sub)});
+  });
+  // 3) IVA / IIBB al contador a pagar (una vez por mes, aunque haya claves de mes repetidas)
+  new Set(Object.keys(state.impuestos||{}).map(normMes).filter(_MES_OK)).forEach(mes=>{
+    const info=impuestosDelMes(mes);
+    if(info.ivaPagar>0) out.push({mes, fecha:mes+"-01", origen:"impuesto", prov:"IVA (al contador)", rubro:"IMPOSITIVO", sub:"IVA al contador",
+      bn:"blanco", monto:info.ivaPagar, iva:0, piva:0, piibb:0, detNombre:"IVA (al contador)", detSub:""});
+    if(info.iibbPagar>0) out.push({mes, fecha:mes+"-01", origen:"impuesto", prov:"IIBB (al contador)", rubro:"IMPOSITIVO", sub:"IIBB al contador",
+      bn:"blanco", monto:info.iibbPagar, iva:0, piva:0, piibb:0, detNombre:"IIBB (al contador)", detSub:""});
+  });
+  // 4) GT Cargas (solo meses con neto positivo, como siempre mostró el Balance)
+  const mesesGT=new Set();
+  Object.values(state.gtCargas||{}).forEach(f=>{ if(f&&f.porMes)Object.keys(f.porMes).forEach(m=>{ const n=normMes(m); if(_MES_OK(n))mesesGT.add(n); }); });
+  mesesGT.forEach(mes=>{
+    const gt=gtGastoMes(mes); if(!(gt.monto>0))return;
+    out.push({mes, fecha:mes+"-01", origen:"gt", prov:GT_NOMBRE, rubro:GT_RUBRO, sub:"Flete (por viaje)",
+      bn:"blanco", monto:gt.monto, iva:0, piva:0, piibb:0, detNombre:GT_NOMBRE+" ("+gt.viajes+" viaje/s)", detSub:""});
+  });
+  return out;
+}
+/* gastos de UN mes (opcional: vista "blanco"/"negro"; partidas ya calculadas para no recalcular en bucles) */
+function gastosDelMes(mes, bn, partidas){
+  mes=normMes(mes);
+  return (partidas||partidasGasto()).filter(p=>p.mes===mes && (!bn || bn==="total" || p.bn===bn));
+}
+function sumaMontos(arr){ return arr.reduce((s,p)=>s+(p.monto||0),0); }
+/* total de gastos del mes (lo que muestra TOTAL GASTOS del Balance) */
+function totalGastosMes(mes, bn, partidas){ return Math.round(sumaMontos(gastosDelMes(mes,bn,partidas))*100)/100; }
+
 function mesesConDatos(){
-  const s=new Set([...state.gastos.map(g=>ym(g.fecha)),...Object.keys(state.ventas),...state.gastosInforme.map(g=>g.mes),...Object.keys(state.impuestos)]);
+  const s=new Set([...partidasGasto().map(p=>p.mes),...state.gastos.map(g=>ym(g.fecha)),...Object.keys(state.ventas),...state.gastosInforme.map(g=>g.mes),...Object.keys(state.impuestos)]);
   // solo meses válidos YYYY-MM (descarta fechas rotas tipo "Mon Jun 01 2026...")
   return [...s].map(m=>normMes(m)).filter(m=>/^\d{4}-\d{2}$/.test(m)).sort();
 }
@@ -2129,53 +2176,17 @@ function renderBalance(){
 function drawBalance(){
   const mes=$("b_mes").value; if(!mes){$("b_ledger").innerHTML="";$("b_tbl").querySelector("tbody").innerHTML=`<tr><td><div class="empty">No hay datos para mostrar.</div></td></tr>`;return;}
   const bn=balView;
-  const gByR={}; let gTot=0;
-  // 1) gastos cargados a mano (facturas, sueldos, servicios, impositivos)
-  state.gastos.filter(g=>ym(g.fecha)===mes).forEach(g=>{const v=gastoVal(g,bn);gByR[g.rubro]=(gByR[g.rubro]||0)+v;gTot+=v;});
-  // 2) gastos que vienen de los informes (compras = Tipo A, parte B = Tipo B),
-  //    ya repartidos en cuotas para los proveedores con regla de reparto (IVA no se toca).
-  const infoMes=gastosInformeExpandido().filter(g=>normMes(g.mes)===normMes(mes));
-  infoMes.forEach(g=>{
-    const esNegro=(g.tipo==="negro");
-    if(bn==="total" || (bn==="blanco" && !esNegro) || (bn==="negro" && esNegro)){
-      gByR[g.rubro]=(gByR[g.rubro]||0)+g.monto; gTot+=g.monto;
-    }
+  // TODOS los gastos del mes salen de la fuente única (informes con cuotas + a mano +
+  // IVA/IIBB al contador a pagar + GT Cargas). Ver partidasGasto().
+  const partMes=gastosDelMes(mes, bn);
+  const gByR={}, detByR={}; let gTot=0;
+  partMes.forEach(p=>{
+    gByR[p.rubro]=(gByR[p.rubro]||0)+p.monto; gTot+=p.monto;
+    // desglose por proveedor para desplegar cada rubro (las filas viejas del informe sin proveedor no aportan detalle)
+    if(p.detNombre)(detByR[p.rubro]=detByR[p.rubro]||[]).push({prov:p.detNombre, monto:p.monto, tipo:p.bn, sub:p.detSub});
   });
-  // 2b) detalle por proveedor de esos mismos gastos, para poder desplegar cada rubro.
-  //     Las filas viejas (guardadas antes de tener proveedor) no aportan detalle.
-  //     La cuota se muestra en el nombre, ej. "Proveedor SA (1/3)".
-  const detByR={};
-  infoMes.forEach(g=>{
-    const esNegro=(g.tipo==="negro");
-    if(bn!=="total" && ((bn==="blanco")===esNegro))return;
-    if(!g.prov)return;
-    (detByR[g.rubro]=detByR[g.rubro]||[]).push({prov:provCuotaLabel(g), monto:g.monto, tipo:g.tipo, sub:subDeProveedor(g.prov)});
-  });
-  // 2b-bis) también los gastos cargados a mano (facturas, sueldos, CCSS, servicios, impositivos)
-  //         componen el detalle de su rubro, para poder desplegarlo (ej. CCSS, SIND Y SUELDOS).
-  state.gastos.filter(g=>ym(g.fecha)===mes).forEach(g=>{
-    const esNegro=(g.bn==="negro");
-    if(bn!=="total" && ((bn==="blanco")===esNegro))return;
-    const nombre=(g.prov||g.sub||"(sin nombre)");
-    (detByR[g.rubro]=detByR[g.rubro]||[]).push({prov:nombre, monto:g.monto||0, tipo:esNegro?"negro":"blanco", sub:subDeItem(g.prov, g.sub)});
-  });
-  // 2c) Impuestos al contador (IVA e IIBB, POR SEPARADO): lo que da A PAGAR suma al rubro
-  //     IMPOSITIVO (junto con lo cargado a mano, ej. Ganancias); lo a favor no suma (aparte).
-  //     Cuentan como Tipo A. No están en state.gastos ni en el informe, así que no se duplican.
+  // saldo a favor de IVA/IIBB: informativo, no es gasto (se muestra aparte)
   const impMes=impuestosDelMes(mes);
-  const impAPagar = bn!=="negro" ? impMes.aPagar : 0;
-  if(impAPagar>0){
-    gByR["IMPOSITIVO"]=(gByR["IMPOSITIVO"]||0)+impAPagar; gTot+=impAPagar;
-    if(impMes.ivaPagar>0)(detByR["IMPOSITIVO"]=detByR["IMPOSITIVO"]||[]).push({prov:"IVA (al contador)",monto:impMes.ivaPagar,tipo:"blanco"});
-    if(impMes.iibbPagar>0)(detByR["IMPOSITIVO"]=detByR["IMPOSITIVO"]||[]).push({prov:"IIBB (al contador)",monto:impMes.iibbPagar,tipo:"blanco"});
-  }
-  // 2d) GT Cargas: neto de flete repartido por fecha de viaje (state.gtCargas). Cuenta como Tipo A, rubro FLETE.
-  const gt=gtGastoMes(mes);
-  const mostrarGT=gt.monto>0 && bn!=="negro";
-  if(mostrarGT){
-    gByR[GT_RUBRO]=(gByR[GT_RUBRO]||0)+gt.monto; gTot+=gt.monto;
-    (detByR[GT_RUBRO]=detByR[GT_RUBRO]||[]).push({prov:GT_NOMBRE+" ("+gt.viajes+" viaje/s)",monto:gt.monto,tipo:"blanco"});
-  }
   // flecha sólo si el rubro tiene detalle; si no, un hueco del mismo ancho para no desalinear
   const caret=det=>det
     ? `<span class="caret" style="color:var(--gold);margin-right:7px;display:inline-block;width:9px">▸</span>`
@@ -2219,16 +2230,7 @@ function drawBalance(){
   if(bn==="total"){
     // en Total, mostrar el desglose A / B por rubro
     const gA={},gB={};
-    state.gastos.filter(g=>ym(g.fecha)===mes).forEach(g=>{
-      if(g.bn==="negro")gB[g.rubro]=(gB[g.rubro]||0)+(g.monto||0);
-      else gA[g.rubro]=(gA[g.rubro]||0)+(g.monto||0);
-    });
-    infoMes.forEach(g=>{
-      if(g.tipo==="negro")gB[g.rubro]=(gB[g.rubro]||0)+g.monto;
-      else gA[g.rubro]=(gA[g.rubro]||0)+g.monto;
-    });
-    if(impAPagar>0)gA["IMPOSITIVO"]=(gA["IMPOSITIVO"]||0)+impAPagar;             // IVA/IIBB al contador a pagar → Tipo A
-    if(mostrarGT)gA[GT_RUBRO]=(gA[GT_RUBRO]||0)+gt.monto;                         // GT Cargas (flete) va en Tipo A
+    partMes.forEach(p=>{ const t=(p.bn==="negro")?gB:gA; t[p.rubro]=(t[p.rubro]||0)+p.monto; });   // mismas partidas que el total
     const totA=Object.values(gA).reduce((a,b)=>a+b,0);
     const totB=Object.values(gB).reduce((a,b)=>a+b,0);
     h=`<tr><th class="l">Rubro</th><th class="num">Tipo A</th><th class="num">Tipo B</th><th class="num">Total</th><th class="num">%</th></tr>`;
@@ -2419,28 +2421,9 @@ function applyFilters(){
   const desde=$("i_desde").value, hasta=$("i_hasta").value;
   const fr=$("i_rubro").value, fp=$("i_prov").value, fbn=$("i_bn").value;
   const inRange=k=>(!desde||k>=desde)&&(!hasta||k<=hasta);
-  // gastos del informe (compras=blanco, parte B=negro) normalizados a la forma de un gasto.
-  // Son filas aparte de state.gastos (no se duplican). Fecha = 1° del mes para filtrar por período.
-  const infoComoGastos=gastosInformeExpandido().map(x=>({
-    fecha:(normMes(x.mes)||x.mes)+"-01",
-    prov:x.prov||"", rubro:x.rubro,   // prov sin la cuota: el filtro de proveedor lo compara tal cual
-    sub:(x.tipo==="negro"?"Parte B":"Compras")+(x.cuota>0?` (cuota ${x.cuota}/${x.cuotas})`:""),
-    bn:x.tipo==="negro"?"negro":"blanco",
-    monto:x.monto||0, iva:0, piva:0, piibb:0
-  }));
-  // Impuestos al contador (IVA e IIBB por separado): lo que da A PAGAR va al rubro IMPOSITIVO
-  // como gasto Tipo A. Lo a favor no suma (se muestra informativo en el resumen del informe).
-  const impComoGastos=[];
-  Object.keys(state.impuestos).forEach(k=>{
-    const info=impuestosDelMes(k); const fecha=(normMes(k)||k)+"-01";
-    if(info.ivaPagar>0)impComoGastos.push({fecha,prov:"IVA (al contador)",rubro:"IMPOSITIVO",sub:"IVA al contador",bn:"blanco",monto:info.ivaPagar,iva:0,piva:0,piibb:0});
-    if(info.iibbPagar>0)impComoGastos.push({fecha,prov:"IIBB (al contador)",rubro:"IMPOSITIVO",sub:"IIBB al contador",bn:"blanco",monto:info.iibbPagar,iva:0,piva:0,piibb:0});
-  });
-  // GT Cargas: neto de flete repartido por mes de viaje (state.gtCargas), como gasto Tipo A.
-  const gtComoGastos=[];
-  Object.values(state.gtCargas||{}).forEach(f=>{ if(!f||!f.porMes)return; Object.keys(f.porMes).forEach(m=>{ const mo=f.porMes[m].monto||0; if(mo>0)gtComoGastos.push({fecha:(normMes(m)||m)+"-01",prov:GT_NOMBRE,rubro:GT_RUBRO,sub:"Flete (por viaje)",bn:"blanco",monto:mo,iva:0,piva:0,piibb:0}); }); });
-  // gastos filtrados (a mano + informe + impuestos del mes + GT Cargas)
-  let g=state.gastos.concat(infoComoGastos,impComoGastos,gtComoGastos).filter(x=>inRange(ym(x.fecha)));
+  // gastos del período: MISMA fuente que el Balance (informes con cuotas + a mano +
+  // IVA/IIBB al contador a pagar + GT Cargas). Ver partidasGasto().
+  let g=partidasGasto().filter(x=>inRange(x.mes));
   if(fr)g=g.filter(x=>x.rubro===fr);
   if(fp)g=g.filter(x=>(x.prov||"").toLowerCase()===fp);
   if(fbn)g=g.filter(x=>x.bn===fbn);
@@ -2448,7 +2431,7 @@ function applyFilters(){
   let meses=mesesConDatos().filter(inRange);
   // series por mes
   const serV=meses.map(k=>fbn?ventaVal(k,fbn):ventaVal(k,"total"));
-  const serG=meses.map(k=>g.filter(x=>ym(x.fecha)===k).reduce((s,x)=>s+x.monto,0));
+  const serG=meses.map(k=>sumaMontos(g.filter(x=>x.mes===k)));
   const serR=meses.map((_,i)=>serV[i]-serG[i]);
   const totV=serV.reduce((a,b)=>a+b,0), totG=serG.reduce((a,b)=>a+b,0), totR=totV-totG;
   // ledger
@@ -2600,6 +2583,17 @@ function ivaMes(mes){ // calcula componentes de IVA del mes
   const ivaVentas=v.ivaDebito||0, retIVA=v.retIVA||0;
   const estim=ivaVentas-ivaCompra-percIVA-retIVA;
   return {ivaVentas,ivaCompra,ivaCompraFc,ivaBanco,percIVA,retIVA,estim,fuente:"facturas",mesPago:""};
+}
+/* FUENTE ÚNICA DE IVA DEL MES (la usan la pestaña Impuestos, el Resumen anual y el Excel de Informes).
+   - ivaVentas / ivaCompra / percIVA / retIVA / estim: componentes que muestra la pestaña Impuestos
+     (con informe del Diario IVA, salen del informe; si no, de las facturas a mano).
+   - ivaContador: lo que liquidó el contador (positivo = a pagar, negativo = a favor).
+   - ivaGasto: lo que entra como gasto (rubro IMPOSITIVO) en el mes de origen = el a pagar del contador.
+     Es el mismo número que suma partidasGasto(); el estimado de la app NUNCA va al balance. */
+function ivaDelMes(mes){
+  mes=normMes(mes);
+  const c=ivaMes(mes), info=impuestosDelMes(mes);
+  return Object.assign({}, c, {mes, ivaContador:(state.impuestos[mes]||{}).ivaContador||0, ivaGasto:info.ivaPagar, ivaFavor:info.ivaFavor});
 }
 function iibbMes(mes){
   mes=normMes(mes);
@@ -4848,50 +4842,31 @@ $("di_guardar").onclick=async ()=>{
 /* ===== RESUMEN ANUAL ===== */
 function aniosConDatos(){
   const s=new Set();
-  state.gastos.forEach(g=>{const a=fechaCorta(g.fecha).slice(0,4); if(a)s.add(a);});
-  gastosInformeExpandido().forEach(g=>{const a=(normMes(g.mes)||"").slice(0,4); if(a)s.add(a);});   // cuotas pueden caer en otro año
+  partidasGasto().forEach(p=>s.add(p.mes.slice(0,4)));   // misma fuente que el Balance (cuotas y GT pueden caer en otro año)
   Object.keys(state.ventas).forEach(k=>s.add(k.slice(0,4)));
   if(!s.size)s.add(String(new Date().getFullYear()));
   return [...s].sort();
 }
+/* El año es la SUMA EXACTA de sus 12 meses: cada mes sale de gastosDelMes() (lo mismo que el
+   Balance mensual) e ivaDelMes() (lo mismo que la pestaña Impuestos). No se recalcula nada aparte. */
 function datosAnio(anio){
-  const gs=state.gastos.filter(g=>fechaCorta(g.fecha).slice(0,4)===anio);
-  // gastos que vienen de los informes (compras + parte B); son filas aparte de state.gastos, no se duplican
-  const gi=gastosInformeExpandido().filter(g=>(normMes(g.mes)||"").slice(0,4)===anio);   // ya repartido en cuotas
-  // Impuestos al contador (IVA e IIBB por separado): lo que da a pagar va al rubro IMPOSITIVO;
-  // lo a favor se acumula aparte (informativo). Vive en state.impuestos, no se duplica.
-  const imp=Object.keys(state.impuestos)
-    .filter(k=>(normMes(k)||"").slice(0,4)===anio)
-    .map(k=>({mes:normMes(k),monto:impuestosDelMes(k).aPagar}))
-    .filter(x=>x.monto>0);
-  let ivaFavor=0, iibbFavor=0;
-  Object.keys(state.impuestos).forEach(k=>{ if((normMes(k)||"").slice(0,4)===anio){ const info=impuestosDelMes(k); ivaFavor+=info.ivaFavor; iibbFavor+=info.iibbFavor; } });
-  // GT Cargas: neto de flete repartido por mes de viaje (state.gtCargas); vive aparte, no se duplica
-  const gt=[];
-  Object.values(state.gtCargas||{}).forEach(f=>{ if(!f||!f.porMes)return; Object.keys(f.porMes).forEach(m=>{ if((normMes(m)||"").slice(0,4)!==anio)return; gt.push({mes:normMes(m),monto:f.porMes[m].monto||0}); }); });
-  const gastos=gs.reduce((s,x)=>s+(x.monto||0),0)+gi.reduce((s,x)=>s+(x.monto||0),0)+imp.reduce((s,x)=>s+x.monto,0)+gt.reduce((s,x)=>s+x.monto,0);
-  let ventas=0;
-  Object.keys(state.ventas).forEach(k=>{ if(k.slice(0,4)===anio){const v=state.ventas[k];ventas+=(v.blanco||0)+(v.negro||0);} });
-  // por mes
+  const P=partidasGasto();
   const vMes=Array(12).fill(0), gMes=Array(12).fill(0);
-  gs.forEach(x=>{const m=+fechaCorta(x.fecha).slice(5,7)-1; if(m>=0&&m<12)gMes[m]+=x.monto||0;});
-  gi.forEach(x=>{const m=+(normMes(x.mes)||"").slice(5,7)-1; if(m>=0&&m<12)gMes[m]+=x.monto||0;});
-  imp.forEach(x=>{const m=+x.mes.slice(5,7)-1; if(m>=0&&m<12)gMes[m]+=x.monto;});
-  gt.forEach(x=>{const m=+x.mes.slice(5,7)-1; if(m>=0&&m<12)gMes[m]+=x.monto;});
-  Object.keys(state.ventas).forEach(k=>{ if(k.slice(0,4)===anio){const m=+k.slice(5,7)-1; const v=state.ventas[k]; if(m>=0&&m<12)vMes[m]+=(v.blanco||0)+(v.negro||0);} });
-  // por rubro
   const rubros={};
-  gs.forEach(x=>{rubros[x.rubro]=(rubros[x.rubro]||0)+(x.monto||0);});
-  gi.forEach(x=>{rubros[x.rubro]=(rubros[x.rubro]||0)+(x.monto||0);});
-  imp.forEach(x=>{rubros["IMPOSITIVO"]=(rubros["IMPOSITIVO"]||0)+x.monto;});
-  gt.forEach(x=>{rubros[GT_RUBRO]=(rubros[GT_RUBRO]||0)+x.monto;});
-  // impuestos acumulados
-  let ivaVent=0,ivaComp=0,iibb=0,cheque=0;
-  Object.keys(state.impuestos).forEach(k=>{ if(k.slice(0,4)===anio){const im=state.impuestos[k]; ivaComp+=im.ivaExtracto||0;} });
-  gs.forEach(x=>{ivaComp+=x.iva||0;});
-  Object.keys(state.ventas).forEach(k=>{ if(k.slice(0,4)===anio){ivaVent+=state.ventas[k].ivaDebito||0;}});
-  Object.keys(state.cheque).forEach(k=>{ if(k.slice(0,4)===anio)cheque+=state.cheque[k].total||0; });
-  return {gastos,ventas,resultado:ventas-gastos,vMes,gMes,rubros,ivaVent,ivaComp,cheque,ivaFavor,iibbFavor};
+  let ivaVent=0, ivaComp=0, ivaGasto=0, ivaFavor=0, iibbFavor=0, cheque=0;
+  for(let i=0;i<12;i++){
+    const mes=anio+"-"+String(i+1).padStart(2,"0");
+    // gastos del mes (idénticos al TOTAL GASTOS del Balance de ese mes)
+    gastosDelMes(mes,"total",P).forEach(p=>{ gMes[i]+=p.monto; rubros[p.rubro]=(rubros[p.rubro]||0)+p.monto; });
+    vMes[i]=ventaVal(mes,"total");
+    // IVA del mes (idéntico a la pestaña Impuestos)
+    const iv=ivaDelMes(mes);
+    ivaVent+=iv.ivaVentas||0; ivaComp+=iv.ivaCompra||0; ivaGasto+=iv.ivaGasto||0; ivaFavor+=iv.ivaFavor||0;
+    iibbFavor+=impuestosDelMes(mes).iibbFavor;
+    cheque+=(state.cheque[mes]||{}).total||0;
+  }
+  const gastos=gMes.reduce((a,b)=>a+b,0), ventas=vMes.reduce((a,b)=>a+b,0);
+  return {gastos,ventas,resultado:ventas-gastos,vMes,gMes,rubros,ivaVent,ivaComp,ivaGasto,cheque,ivaFavor,iibbFavor};
 }
 function renderResumen(){
   const anios=aniosConDatos();
@@ -4943,6 +4918,7 @@ function drawResumen(){
   $("r_impuestos").innerHTML=`<table style="max-width:560px"><tbody>
     <tr><td class="l">IVA débito (ventas)</td><td class="num">${money(d1.ivaVent)}</td></tr>
     <tr><td class="l">IVA crédito (compras + banco)</td><td class="num">${money(d1.ivaComp)}</td></tr>
+    <tr><td class="l">IVA a pagar según contador (incluido en IMPOSITIVO)</td><td class="num">${money(d1.ivaGasto)}</td></tr>
     <tr><td class="l">Impuesto al cheque (Ley 25413)</td><td class="num">${money(d1.cheque)}</td></tr>
   </tbody></table><small class="note">Valores acumulados del año, estimativos. La liquidación oficial la hace tu contador.</small>`;
 }
@@ -4981,6 +4957,7 @@ if($("r_print"))$("r_print").onclick=()=>{
     <table><tbody>
       <tr><td>IVA débito (ventas)</td><td style="text-align:right">${fmt(d1.ivaVent)}</td></tr>
       <tr><td>IVA crédito (compras + banco)</td><td style="text-align:right">${fmt(d1.ivaComp)}</td></tr>
+      <tr><td>IVA a pagar según contador (incluido en IMPOSITIVO)</td><td style="text-align:right">${fmt(d1.ivaGasto)}</td></tr>
       <tr><td>Impuesto al cheque (Ley 25413)</td><td style="text-align:right">${fmt(d1.cheque)}</td></tr>
     </tbody></table>
     ${comp}
@@ -5110,15 +5087,15 @@ $("i_export").onclick=()=>{
   const res=[["Mes","Ventas","Gastos","Resultado"]];
   d.meses.forEach((m,i)=>res.push([ymLabel(m),d.serV[i],d.serG[i],d.serR[i]]));
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(res),"Resumen mensual");
-  // hoja impuestos
-  const imp=[["Mes","IVA ventas","IVA compras","Perc IVA","Ret IVA","Saldo IVA est.","Perc IIBB","Ret IIBB","Ret Ganancias"]];
+  // hoja impuestos: MISMO criterio que la pestaña Impuestos (ivaDelMes / iibbMes). Lo que va al
+  // balance es el "al contador"; el estimado de la app queda solo como referencia.
+  const imp=[["Mes","IVA ventas","IVA compras (+banco)","Perc IVA","Ret IVA","IVA estimado app (referencia)","IVA al contador","IVA a pagar (en IMPOSITIVO)","IIBB al contador","Perc IIBB","Ret IIBB"]];
   d.meses.forEach(m=>{
-    const gm=d.g.filter(x=>ym(x.fecha)===m);
-    const ivaC=gm.reduce((s,x)=>s+(x.iva||0),0), pv=gm.reduce((s,x)=>s+(x.piva||0),0), pii=gm.reduce((s,x)=>s+(x.piibb||0),0);
-    const vv=state.ventas[m]||{}; const ivaV=vv.ivaDebito||0, rIVA=vv.retIVA||0, rIIBB=vv.retIIBB||0, rGan=vv.retGan||0;
-    imp.push([ymLabel(m),ivaV,ivaC,pv,rIVA,ivaV-ivaC-pv-rIVA,pii,rIIBB,rGan]);
+    const iv=ivaDelMes(m), ib=iibbMes(m);
+    const dm=state.impuestos[normMes(m)]||{};
+    imp.push([ymLabel(m),iv.ivaVentas,iv.ivaCompra,iv.percIVA,iv.retIVA,iv.estim,iv.ivaContador,iv.ivaGasto,dm.iibbContador||0,ib.percProv,ib.retCli]);
   });
-  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(imp),"Impuestos (estimado)");
+  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(imp),"Impuestos");
   XLSX.writeFile(wb,"informe_balance.xlsx");
 };
 /* ---- imprimir informe: encabezado con filtros + resumen/totales + observaciones + gráficos (canvas→img).
@@ -5300,16 +5277,22 @@ $("d_reload").onclick=async ()=>{
 $("d_xlsx").onclick=()=>{
   if(!state.gastos.length&&!Object.keys(state.ventas).length){alert("No hay datos para exportar.");return;}
   const wb=XLSX.utils.book_new();
-  const det=[["Fecha","Proveedor","Rubro","Subcategoría","Tipo","Monto sin IVA"]];
-  state.gastos.slice().sort((a,b)=>a.fecha.localeCompare(b.fecha)).forEach(x=>det.push([x.fecha,x.prov,x.rubro,x.sub||"",x.bn==="negro"?"B":"A",x.monto]));
+  // TODO sale de la fuente única (lo mismo que el Balance mensual): informes con cuotas, a mano,
+  // IVA/IIBB al contador a pagar y GT Cargas.
+  const P=partidasGasto();
+  const ORIG={informe:"Informe",manual:"A mano",impuesto:"Al contador",gt:"GT Cargas"};
+  const det=[["Mes","Fecha","Origen","Proveedor","Rubro","Subcategoría","Tipo","Monto sin IVA"]];
+  P.slice().sort((a,b)=>(a.fecha||"").localeCompare(b.fecha||"")).forEach(x=>det.push([x.mes,x.fecha,ORIG[x.origen]||x.origen,x.prov,x.rubro,x.sub||"",x.bn==="negro"?"B":"A",x.monto]));
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(det),"Gastos");
   const meses=mesesConDatos();
   const head=["Rubro",...meses.map(ymLabel),"TOTAL"];
   const res=[head];
-  RUBROS.forEach(r=>{const row=[r];let tot=0;meses.forEach(m=>{const v=state.gastos.filter(x=>x.rubro===r&&ym(x.fecha)===m).reduce((s,x)=>s+x.monto,0);row.push(v);tot+=v;});row.push(tot);if(tot>0)res.push(row);});
+  const rubrosX=[...RUBROS, ...[...new Set(P.map(p=>p.rubro))].filter(r=>!RUBROS.includes(r))];   // también rubros viejos/sueltos
+  rubrosX.forEach(r=>{const row=[r];let tot=0,hay=false;meses.forEach(m=>{const pm=gastosDelMes(m,"total",P).filter(x=>x.rubro===r);if(pm.length)hay=true;const v=Math.round(sumaMontos(pm)*100)/100;row.push(v);tot+=v;});row.push(Math.round(tot*100)/100);if(hay)res.push(row);});   // incluye totales negativos (notas de crédito)
+  const totRow=["TOTAL GASTOS"];let totAll=0;meses.forEach(m=>{const v=totalGastosMes(m,"total",P);totRow.push(v);totAll+=v;});totRow.push(Math.round(totAll*100)/100);res.push(totRow);
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(res),"Gastos por rubro");
   const vts=[["Mes","Ventas Tipo A","Ventas Tipo B","Total ventas","Gastos","Resultado"]];
-  meses.forEach(m=>{const vb=ventaVal(m,"blanco"),vn=ventaVal(m,"negro"),g=state.gastos.filter(x=>ym(x.fecha)===m).reduce((s,x)=>s+x.monto,0);vts.push([ymLabel(m),vb,vn,vb+vn,g,vb+vn-g]);});
+  meses.forEach(m=>{const vb=ventaVal(m,"blanco"),vn=ventaVal(m,"negro"),g=totalGastosMes(m,"total",P);vts.push([ymLabel(m),vb,vn,vb+vn,g,Math.round((vb+vn-g)*100)/100]);});
   XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(vts),"Resumen mensual");
   XLSX.writeFile(wb,"balance_2026_completo.xlsx");
   showMsg("d_msg","ok","Excel generado con gastos, rubros y resumen mensual.");
@@ -5317,7 +5300,7 @@ $("d_xlsx").onclick=()=>{
 
 function renderStats(){
   const meses=mesesConDatos();
-  const tg=state.gastos.reduce((s,x)=>s+x.monto,0);
+  const tg=sumaMontos(partidasGasto());   // mismo total que la suma de los Balances mensuales
   const tv=Object.keys(state.ventas).reduce((s,k)=>s+ventaVal(k,"total"),0);
   $("d_stats").innerHTML=`
     <tr><td class="l">Gastos cargados</td><td class="num">${state.gastos.length}</td></tr>
