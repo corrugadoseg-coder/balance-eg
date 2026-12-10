@@ -269,7 +269,6 @@ body.solo-lectura #cc_addlinea, body.solo-lectura #cc_oficial_save, body.solo-le
 body.solo-lectura #d_aca_save, body.solo-lectura #d_com3_save, body.solo-lectura #d_cuit_save,
 body.solo-lectura #d_email_save, body.solo-lectura #d_email_clear, body.solo-lectura #d_prov_add,
 body.solo-lectura #d_reparto_add, body.solo-lectura #d_subprov_add, body.solo-lectura #d_comparar,
-body.solo-lectura #d_import,
 body.solo-lectura .del,
 body.solo-lectura [data-toggle], body.solo-lectura [data-edit], body.solo-lectura [data-del],
 body.solo-lectura [data-dels], body.solo-lectura [data-delche], body.solo-lectura [data-delch],
@@ -1028,7 +1027,6 @@ body.solo-lectura #gasto_form_wrap{ display:none !important; }   /* formulario d
     <div id="d_sesion" style="font-size:13px;color:var(--ink2);margin-bottom:10px">—</div>
     <div class="row-actions">
       <button class="btn ghost sm" id="d_logout" type="button">Cerrar sesión</button>
-      <button class="btn ghost sm" id="d_import" type="button" hidden>Importar desde Google (una vez)</button>
     </div>
     <div class="msg" id="d_api_msg"></div>
 
@@ -1413,8 +1411,16 @@ const money0=n=>"$"+Math.round(n||0).toLocaleString("es-AR");
 const moneyM=n=>{const a=Math.abs(n); if(a>=1e6)return "$"+(n/1e6).toLocaleString("es-AR",{maximumFractionDigits:1})+"M"; if(a>=1e3)return "$"+(n/1e3).toLocaleString("es-AR",{maximumFractionDigits:0})+"K"; return money0(n);};
 const ym=d=>fechaCorta(d).slice(0,7);
 const ymLabel=k=>{const n=normMes(k); if(!n)return "—"; const[y,m]=n.split("-");return MESN[+m-1]+" "+y;};
-const todayISO=()=>new Date().toISOString().slice(0,10);
-const curMonthISO=()=>new Date().toISOString().slice(0,7);
+/* "HOY" SIEMPRE EN HORA DE ARGENTINA (UTC-3), sin importar la hora ni la zona de la PC.
+   Antes se usaba toISOString() (UTC): después de las 21 h proponía la fecha de mañana y el
+   último día del mes caía en el mes siguiente. Todo lo que necesita la fecha actual sale de acá. */
+const TZ_AR="America/Argentina/Buenos_Aires";
+const _fmtHoyAR=new Intl.DateTimeFormat("en-CA",{timeZone:TZ_AR,year:"numeric",month:"2-digit",day:"2-digit"});   // en-CA → "AAAA-MM-DD"
+const todayISO=()=>_fmtHoyAR.format(new Date());
+const curMonthISO=()=>todayISO().slice(0,7);
+/* AAAA-MM-DD de hoy corrido n días (n negativo = para atrás), calculado sobre la fecha de Argentina */
+function diaISOmas(n){ const [y,m,d]=todayISO().split("-").map(Number); const x=new Date(y,m-1,d+(n||0)); return x.getFullYear()+"-"+String(x.getMonth()+1).padStart(2,"0")+"-"+String(x.getDate()).padStart(2,"0"); }
+const hoyLindaAR=()=>new Date().toLocaleDateString("es-AR",{timeZone:TZ_AR});
 /* normaliza cualquier fecha (texto raro, ISO con hora, Date) a YYYY-MM-DD */
 function fechaCorta(f){
   if(!f) return "";
@@ -1610,37 +1616,6 @@ async function apiTx(tablas, aplicar){
     }
     return false;
   }
-}
-/* ---- IMPORTACIÓN inicial (una vez): lee del Apps Script en vivo y crea los JSON en SharePoint ---- */
-async function importarDesdeGoogle(execUrl){
-  if(!SESION.ok) throw new Error("sin sesión");
-  if(!esWriter()) throw new Error("tu cuenta no tiene permiso de escritura");
-  // 1) leer Google (solo lectura; no lo modifica)
-  const r=await fetch(execUrl); const g=await r.json();
-  if(!g||!g.ok||!g.data) throw new Error("el Apps Script no devolvió datos (revisá la URL /exec)");
-  const D=g.data;
-  // 2) armar una tabla JSON por archivo, con la misma forma que espera la app.
-  //    Normalizamos las claves de mes a "YYYY-MM" ACÁ (no solo al leer): así el archivo
-  //    guardado nunca mezcla fecha (ene–jun) con texto (jul–sep) como la planilla vieja.
-  //    Es idempotente (sobre "YYYY-MM" no cambia) y junta duplicados sin perder campos.
-  const _mesKeys=obj=>{ const o=obj||{}, out={}; for(const k in o){ const nk=normMes(k)||k; out[nk]=Object.assign({},out[nk]||{},o[k]); } return out; };
-  const porTabla={
-    gastos:D.gastos||[], ventas:_mesKeys(D.ventas), proveedores:D.memoria||{}, subcategorias:D.subs||{},
-    impuestos:_mesKeys(D.impuestos), cheque:_mesKeys(D.cheque), servicios:D.servicios||[], chequesEmit:D.chequesEmit||[],
-    sueldos:D.sueldos||[], gastosInforme:D.gastosInforme||[], gtCargas:D.gtCargas||{}, config:D.config||{}
-  };
-  // mesPagoIVA viene de Google a veces como fecha ("Tue Dec 01 2026…"): lo normalizamos a YYYY-MM en el archivo.
-  for(const k in porTabla.impuestos){ const o=porTabla.impuestos[k]; if(o&&o.mesPagoIVA) o.mesPagoIVA=normMes(o.mesPagoIVA)||o.mesPagoIVA; }
-  // 3) escribir cada archivo (creación inicial: sin If-Match)
-  const conteo={};
-  for(const t of TABLAS){
-    const cont=JSON.stringify(porTabla[t]);
-    const etag=await escribirArchivo(t+".json", cont, null);
-    DBMETA[t]={ etag, raw:cont };
-    const v=porTabla[t]; conteo[t]=Array.isArray(v)?v.length:Object.keys(v).length;
-  }
-  DBINIT=true;
-  return conteo;
 }
 /* ---- COMPARADOR "IDÉNTICOS": SharePoint vs Google, tabla por tabla, campo por campo ---- */
 function _canon(x){   // JSON canónico: ordena claves de objetos para comparar sin importar el orden
@@ -2336,7 +2311,7 @@ function imprimirVentana(titulo, cuerpoHTML, opts){
 }
 /* encabezado común de los impresos nuevos: EG Corrugados + título + período + fecha de impresión */
 function encabezadoImpreso(titulo, periodo){
-  return `<h1>${titulo}</h1><div class="sub">EG Corrugados${periodo?" · "+periodo:""} · impreso ${new Date().toLocaleDateString("es-AR")}</div>`;
+  return `<h1>${titulo}</h1><div class="sub">EG Corrugados${periodo?" · "+periodo:""} · impreso ${hoyLindaAR()}</div>`;
 }
 
 let _balancePrintCtx=null;   // contexto del balance en pantalla, para el panel de impresión selectiva
@@ -2380,7 +2355,7 @@ function imprimirBalance(mes,gByR,gTot,vTot,res,bn,desgloseByR,rubrosSel,impMes)
     <tbody>${filas}<tr class="tot"><td>TOTAL GASTOS</td><td style="text-align:right">${fmt(gTot)}</td><td style="text-align:right">100%</td></tr></tbody></table>
     ${favorHTML}
     ${desgloseHTML}
-    <div class="foot">Generado por Balance Interno — ${new Date().toLocaleDateString("es-AR")}. Valores para control interno.</div>`;
+    <div class="foot">Generado por Balance Interno — ${hoyLindaAR()}. Valores para control interno.</div>`;
   imprimirVentana(`Balance ${ymLabel(mes)}`, cuerpo, {ancho:640});
 }
 /* Panel "¿Qué querés imprimir?": elegir de qué rubros incluir el desglose. */
@@ -2714,9 +2689,9 @@ function mesesSelector(extra){
   const s=new Set(mesesConDatos());
   (extra||[]).forEach(m=>{ if(/^\d{4}-\d{2}$/.test(m))s.add(m); });
   // agregar los últimos 12 meses hasta el actual
-  const hoy=new Date();
+  const [hy,hm]=curMonthISO().split("-").map(Number);   // mes actual en hora de Argentina
   for(let i=0;i<12;i++){
-    const d=new Date(hoy.getFullYear(),hoy.getMonth()-i,1);
+    const d=new Date(hy,hm-1-i,1);
     s.add(d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0"));
   }
   return [...s].filter(m=>/^\d{4}-\d{2}$/.test(m)).sort();
@@ -2875,7 +2850,7 @@ function imprimirDesglose(mes,grupos,total,ley,sircreb,ivaCom){
       <div class="box"><div class="lab">Ret. SIRCREB</div><div class="val">${fmt(sircreb)}</div><div style="font-size:11px;color:#666">para IIBB</div></div>
       <div class="box"><div class="lab">IVA comisiones</div><div class="val">${fmt(ivaCom)}</div><div style="font-size:11px;color:#666">crédito fiscal</div></div>
     </div>
-    <div class="foot">Generado por Balance Interno — ${new Date().toLocaleDateString("es-AR")}. Valores estimativos para control interno.</div>`;
+    <div class="foot">Generado por Balance Interno — ${hoyLindaAR()}. Valores estimativos para control interno.</div>`;
   imprimirVentana(`Desglose extracto ${ymLabel(mes)}`, cuerpo, {ancho:640});
 }
 /* abre el cliente de correo (mailto) con el desglose del extracto ya redactado, para la contadora */
@@ -3132,7 +3107,7 @@ function renderServicios(){
 }
 function diasAlVenc(venc){
   if(!venc)return null;
-  const hoy=new Date(); hoy.setHours(0,0,0,0);
+  const hoy=new Date(todayISO()+"T00:00:00");   // hoy en hora de Argentina
   const v=new Date(venc+"T00:00:00");
   return Math.round((v-hoy)/86400000);
 }
@@ -3204,8 +3179,10 @@ function drawServicios(){
     if(confirm(`¿Borrar "${s.servicio}"?`)){ state.servicios=state.servicios.filter(x=>x.id!==s.id); drawServicios(); await apiPost({action:"deleteServicio",id:s.id}); }
   });
 }
+// Alta nueva: el servicio vive solo acá hasta "Guardar" (si se cancela, no queda nada en state).
+let _servNuevo=null;
 function abrirEdServicio(id){
-  const s=state.servicios.find(x=>x.id===id); if(!s)return;
+  const s=state.servicios.find(x=>x.id===id) || (_servNuevo&&_servNuevo.id===id?_servNuevo:null); if(!s)return;
   $("eds_id").value=s.id;
   $("eds_nombre").value=s.servicio||"";
   $("eds_monto").value=s.monto?money(s.monto).replace("$","").trim():"";
@@ -3215,14 +3192,13 @@ function abrirEdServicio(id){
   hideMsg("eds_msg");
   $("eds_overlay").style.display="flex";
 }
-function edsCancelar(){ $("eds_overlay").style.display="none"; }
+function edsCancelar(){ _servNuevo=null; $("eds_overlay").style.display="none"; }
 $("eds_cancel").onclick=edsCancelar;
 $("eds_overlay").addEventListener("click",e=>{ if(e.target===$("eds_overlay"))edsCancelar(); });
 $("sv_add").onclick=()=>{
   const mes=$("sv_mes").value;
   const gid=uid();
-  const nuevo={id:gid,servicio:"",mes,venc:"",monto:0,debito:false,pagado:false,obs:""};
-  state.servicios.push(nuevo);
+  _servNuevo={id:gid,servicio:"",mes,venc:"",monto:0,debito:false,pagado:false,obs:""};   // se agrega recién al Guardar
   abrirEdServicio(gid);
 };
 if($("sv_limpiar"))$("sv_limpiar").onclick=async ()=>{
@@ -3244,7 +3220,11 @@ if($("sv_limpiar"))$("sv_limpiar").onclick=async ()=>{
   showMsg("sv_msg","ok",`Listo: borré ${aBorrar.length} servicio(s).`);
 };
 $("eds_save").onclick=async ()=>{
-  const s=state.servicios.find(x=>x.id===$("eds_id").value); if(!s)return;
+  const id=$("eds_id").value;
+  let s=state.servicios.find(x=>x.id===id);
+  if(!s && _servNuevo && _servNuevo.id===id){ s=_servNuevo; state.servicios.push(s); }   // alta: entra a state recién ahora
+  _servNuevo=null;
+  if(!s)return;
   s.servicio=$("eds_nombre").value.trim()||"Servicio";
   s.monto=parseNum($("eds_monto").value)||0;
   s.venc=$("eds_venc").value;
@@ -3412,7 +3392,7 @@ if($("su_print"))$("su_print").onclick=()=>{
   const mes=$("su_mes").value;
   const cuerpo=`
     <h1 style="font-size:20px">Detalle de sueldos — ${ymLabel(mes)}</h1>
-    <div class="sub" style="font-size:12px;margin-bottom:16px">EG Corrugados · generado ${new Date().toLocaleDateString("es-AR")}</div>
+    <div class="sub" style="font-size:12px;margin-bottom:16px">EG Corrugados · generado ${hoyLindaAR()}</div>
     ${sueldoDetalleHTML(mes,true)}`;
   imprimirVentana(`Sueldos ${ymLabel(mes)}`, cuerpo, {ancho:900, css:`
       body{font-family:Georgia,serif;margin:24px auto;padding:0 16px}
@@ -3930,27 +3910,24 @@ $("che_calc").onclick=async ()=>{
   showMsg("che_msg","ok",`Cargué ${nuevos} cheque(s).${repetidos?" Omití "+repetidos+" que ya estaban (mismo N°).":""}`);
 };
 $("che_clear").onclick=()=>{$("che_texto").value="";hideMsg("che_msg");};
+// Alta a mano: el cheque vive solo acá hasta "Guardar" (si se cancela, no queda nada en state).
+let _chequeNuevo=null;
 $("che_add").onclick=()=>{
-  const c={id:uid(),tipo:"fisico",nro:"",beneficiario:"",cuit:"",fechaPago:"",monto:0,estado:"No cobrado",obs:""};
-  state.chequesEmit.push(c);
-  abrirEditCheque(c.id);
+  _chequeNuevo={id:uid(),tipo:"fisico",nro:"",beneficiario:"",cuit:"",fechaPago:"",monto:0,estado:"No cobrado",obs:""};   // se agrega recién al Guardar
+  abrirEditCheque(_chequeNuevo.id);
 };
 // Cheque emitido VENCIDO: no cobrado y pasaron 2 días o más desde la fecha de pago.
 // Se calcula solo (no se guarda): compara la fecha de pago con la fecha de hoy (local) cada vez que se dibuja.
 // Cobrado gana siempre.
 function chequeVencido(c){
   if(!c || c.estado==="Cobrado" || !c.fechaPago)return false;
-  const h=new Date(), lim=new Date(h.getFullYear(),h.getMonth(),h.getDate()-2);
-  const limISO=lim.getFullYear()+"-"+String(lim.getMonth()+1).padStart(2,"0")+"-"+String(lim.getDate()).padStart(2,"0");
-  return c.fechaPago<=limISO;   // hoy − fecha de pago ≥ 2 días
+  return c.fechaPago<=diaISOmas(-2);   // hoy (Argentina) − fecha de pago ≥ 2 días
 }
 function drawChequesTabla(){
   const f=$("che_filtro").value;
   const tb=$("che_tbl").querySelector("tbody");
   // corte de 30 días: fecha de hace 30 días (para ocultar cobrados viejos)
-  const [yy,mm,dd]=todayISO().split("-").map(Number);
-  const dcorte=new Date(yy,mm-1,dd-30);
-  const corte=dcorte.getFullYear()+"-"+String(dcorte.getMonth()+1).padStart(2,"0")+"-"+String(dcorte.getDate()).padStart(2,"0");
+  const corte=diaISOmas(-30);
 
   let base=state.chequesEmit.slice();
   if(f==="electronico"||f==="fisico")base=base.filter(c=>c.tipo===f);
@@ -4037,7 +4014,7 @@ function drawChequesTabla(){
   });
 }
 function abrirEditCheque(id){
-  const c=state.chequesEmit.find(x=>x.id===id); if(!c)return;
+  const c=state.chequesEmit.find(x=>x.id===id) || (_chequeNuevo&&_chequeNuevo.id===id?_chequeNuevo:null); if(!c)return;
   $("chm_id").value=c.id;
   $("chm_tipo").value=c.tipo||"electronico";
   $("chm_nro").value=c.nro||"";
@@ -4048,10 +4025,14 @@ function abrirEditCheque(id){
   hideMsg("chm_msg");
   $("chm_overlay").style.display="flex";
 }
-$("chm_cancel").onclick=()=>{$("chm_overlay").style.display="none"; drawChequesTabla();};
-$("chm_overlay").addEventListener("click",e=>{ if(e.target===$("chm_overlay")){$("chm_overlay").style.display="none";drawChequesTabla();} });
+$("chm_cancel").onclick=()=>{_chequeNuevo=null; $("chm_overlay").style.display="none"; drawChequesTabla();};
+$("chm_overlay").addEventListener("click",e=>{ if(e.target===$("chm_overlay")){_chequeNuevo=null; $("chm_overlay").style.display="none";drawChequesTabla();} });
 $("chm_save").onclick=async ()=>{
-  const c=state.chequesEmit.find(x=>x.id===$("chm_id").value); if(!c)return;
+  const id=$("chm_id").value;
+  let c=state.chequesEmit.find(x=>x.id===id);
+  if(!c && _chequeNuevo && _chequeNuevo.id===id){ c=_chequeNuevo; state.chequesEmit.push(c); }   // alta: entra a state recién ahora
+  _chequeNuevo=null;
+  if(!c)return;
   c.tipo=$("chm_tipo").value;
   c.nro=$("chm_nro").value.trim();
   c.beneficiario=$("chm_benef").value.trim();
@@ -4129,7 +4110,7 @@ function parseGTNum(s){
 }
 // parsea el desglose: cada línea de viaje empieza con dd/mm/aa y termina con el importe.
 // agrupa por mes de viaje; lee "TOTALES CLIENTE $" para verificar.
-function parseGTCargas(txt){
+function parseGTViejo(txt){
   const lines=txt.split(/\r\n|\r|\n/);
   const porMes={}; let total=0, totalCliente=null;
   // número de comprobante (clave para no duplicar): línea "COMPROBANTE N° : 00005270"
@@ -4153,7 +4134,49 @@ function parseGTCargas(txt){
     porMes[mesKey].viajes++;
     total=Math.round((total+monto)*100)/100;
   });
-  return {porMes,total,totalCliente,comprobante};
+  return {porMes,total,totalCliente,comprobante,formato:"viejo"};
+}
+// NUEVO sistema de GT: parte cada viaje en varios renglones cortos y corta la fecha en dos
+// (ej. "30/11/2" + "6" = 30/11/26); el importe del viaje (IMP.TOTAL) es el ULTIMO numero del bloque,
+// a veces pegado al numero anterior (ej. "2.930,00310.430,00"). Solo necesito fecha e importe por viaje.
+function parseGTNuevo(txt){
+  const comprobante=(txt.match(/COMPROBANTE[^\d\n]*(\d+)/i)||[])[1]||"";
+  const lines=txt.split(/\r\n|\r|\n/);
+  let ini=0, fin=lines.length;
+  for(let i=0;i<lines.length;i++){ if(/COMPROBANTE/i.test(lines[i])){ ini=i+1; break; } }   // zona de viajes:
+  for(let i=ini;i<lines.length;i++){ if(/TOTALES?\s+CLIENTE/i.test(lines[i])){ fin=i; break; } }  // entre comprobante y TOTALES
+  const S=lines.slice(ini,fin).join("");                  // une renglones -> reconstruye la fecha partida
+  const moneyRe=/\d{1,3}(?:\.\d{3})*,\d{2}/g;
+  const dateRe=/(\d{2})\/(\d{2})\/(\d{2})/g;
+  const fechas=[]; let m;
+  while((m=dateRe.exec(S))!==null){
+    const dd=+m[1], mm=+m[2];
+    if(mm>=1&&mm<=12&&dd>=1&&dd<=31) fechas.push({idx:m.index, mm:m[2], yy:m[3]});   // cada fecha valida = un viaje
+  }
+  const porMes={}; let total=0;
+  for(let i=0;i<fechas.length;i++){
+    const desde=fechas[i].idx, hasta=(i+1<fechas.length)?fechas[i+1].idx:S.length;
+    const nums=S.slice(desde,hasta).match(moneyRe);       // importes del bloque del viaje
+    if(!nums||!nums.length)continue;
+    const monto=parseGTNum(nums[nums.length-1]);           // el ULTIMO = IMP.TOTAL del viaje
+    if(!monto)continue;
+    const mesKey="20"+fechas[i].yy+"-"+fechas[i].mm;
+    if(!porMes[mesKey])porMes[mesKey]={monto:0,viajes:0};
+    porMes[mesKey].monto=Math.round((porMes[mesKey].monto+monto)*100)/100;
+    porMes[mesKey].viajes++;
+    total=Math.round((total+monto)*100)/100;
+  }
+  let totalCliente=null;                                   // IMP.TOTAL (sin IVA) = ultimo importe antes de "NETO"
+  const totReg=lines.slice(fin).join(" ").split(/NETO/i)[0];
+  const tn=totReg.match(moneyRe);
+  if(tn&&tn.length)totalCliente=parseGTNum(tn[tn.length-1]);
+  return {porMes,total,totalCliente,comprobante,formato:"nuevo"};
+}
+// detecta el formato: intenta el viejo; si no encuentra viajes (fechas partidas), usa el nuevo.
+function parseGTCargas(txt){
+  const v=parseGTViejo(txt);
+  if(Object.keys(v.porMes).length) return v;
+  return parseGTNuevo(txt);
 }
 // gasto de GT para un mes de viaje (suma de todas las facturas)
 function gtGastoMes(mes){
@@ -4777,11 +4800,17 @@ $("di_guardar").onclick=async ()=>{
   if(loadedA)itemsDeProv(compras.provNeto,"blanco");
   if(loadedB)itemsDeProv(pb.provNeto,"negro");
   // GT Cargas: desglose de ESTA factura (keyed por N° de comprobante). Validamos el comprobante acá.
-  let gtMsg="", gtObj=null, gtComp="";
+  let gtMsg="", gtObj=null, gtComp="", gtKey="";
   if(diarioTmp.gt){
     gtComp=(diarioTmp.gt.comprobante||"").trim();
     if(!gtComp){ gtMsg=" El desglose GT no se guardó: falta el N° de comprobante."; }
-    else { gtObj={comprobante:gtComp,facturaMes:mes,total:diarioTmp.gt.total,porMes:diarioTmp.gt.porMes}; }
+    else {
+      const sistema=(diarioTmp.gt.formato==="nuevo")?"gt2":"gt1";
+      // clave de gtCargas.json: el sistema NUEVO lleva prefijo "gt2-" para que un comprobante nuevo
+      // nunca pise a uno viejo con el mismo numero. Los viejos quedan con la clave = numero pelado.
+      gtKey=(sistema==="gt2")?("gt2-"+gtComp):gtComp;
+      gtObj={comprobante:gtComp,sistema,facturaMes:mes,total:diarioTmp.gt.total,porMes:diarioTmp.gt.porMes};
+    }
   }
   // tablas que toca este guardado → una sola transacción con rollback (todo o nada)
   const tablas=["impuestos"];
@@ -4823,7 +4852,7 @@ $("di_guardar").onclick=async ()=>{
       const cBR=imputarComision3(mes, vb.netoBr||0, "COM3BR", "BRENCHIO", "negro");
       if(cBR>0)com3Msg+=` Comisión Brenchio (${comision3Pct}%): ${money(cBR)}.`;
     }
-    if(gtObj) state.gtCargas[gtComp]=gtObj;
+    if(gtObj) state.gtCargas[gtKey]=gtObj;
   };
   const ok=await apiTx(tablas, aplicar);
   if(!ok){ showMsg("di_msg","err","No se pudo guardar. Quedó todo como antes; revisá la conexión y reintentá (no se cargó nada a medias)."); return; }
@@ -4844,7 +4873,7 @@ function aniosConDatos(){
   const s=new Set();
   partidasGasto().forEach(p=>s.add(p.mes.slice(0,4)));   // misma fuente que el Balance (cuotas y GT pueden caer en otro año)
   Object.keys(state.ventas).forEach(k=>s.add(k.slice(0,4)));
-  if(!s.size)s.add(String(new Date().getFullYear()));
+  if(!s.size)s.add(todayISO().slice(0,4));
   return [...s].sort();
 }
 /* El año es la SUMA EXACTA de sus 12 meses: cada mes sale de gastosDelMes() (lo mismo que el
@@ -4961,7 +4990,7 @@ if($("r_print"))$("r_print").onclick=()=>{
       <tr><td>Impuesto al cheque (Ley 25413)</td><td style="text-align:right">${fmt(d1.cheque)}</td></tr>
     </tbody></table>
     ${comp}
-    <div class="foot">Generado por Balance Interno — ${new Date().toLocaleDateString("es-AR")}. Valores estimativos para control interno.</div>`;
+    <div class="foot">Generado por Balance Interno — ${hoyLindaAR()}. Valores estimativos para control interno.</div>`;
   imprimirVentana("Resumen anual "+a1, cuerpo, {ancho:640});
 };
 
@@ -5126,7 +5155,7 @@ if($("i_print"))$("i_print").onclick=()=>{
     <div class="sect">Resultado mensual</div>{{canvas:ch_res}}
     <div class="sect">Composición de gastos</div>{{canvas:ch_pie}}
     <div class="sect">Tipo A vs Tipo B</div>{{canvas:ch_bn}}
-    <div class="foot">Generado por Balance Interno — ${new Date().toLocaleDateString("es-AR")}. Valores para control interno.</div>`;
+    <div class="foot">Generado por Balance Interno — ${hoyLindaAR()}. Valores para control interno.</div>`;
   imprimirVentana("Informe "+periodo, cuerpo, {ancho:820, css:`
       .obsblock{margin-top:20px}
       .obsblock h3{font-size:14px;margin:0 0 6px}
@@ -5146,7 +5175,6 @@ function pintarApiUrl(){   // pinta el estado de la sesión M365 + campos de con
       s.innerHTML = `Conectado como <b>${(SESION.cuenta&&SESION.cuenta.name)||"—"}</b> · modo ${modo}<br><span class="mono" style="color:var(--faint);font-size:11px">oid ${SESION.oid} · carpeta /${M365.carpeta}/</span>`;
     } else { s.textContent = "Sin sesión."; }
   }
-  const imp=$("d_import"); if(imp)imp.hidden = !esWriter();
   const e=$("d_email"); if(e)e.value=EMAIL_CONTADORA||"";
   const a=$("d_aca_pct"); if(a)a.value=comisionACAPct;
   const c3=$("d_com3_pct"); if(c3)c3.value=comision3Pct;
@@ -5228,21 +5256,6 @@ if($("d_email_clear"))$("d_email_clear").onclick=()=>{
   showMsg("d_email_msg","ok","Email borrado de este navegador.");
 };
 if($("d_logout"))$("d_logout").onclick=()=>{ if(confirm("¿Cerrar sesión de Microsoft en esta computadora?")) cerrarSesion(); };
-if($("d_import"))$("d_import").onclick=async ()=>{
-  if(!esWriter()){ showMsg("d_api_msg","learn","Solo la cuenta con permiso de escritura puede importar."); return; }
-  const execUrl=(prompt("Pegá la URL /exec del Apps Script de Google (solo se usa esta vez para traer los datos):","")||"").trim();
-  if(!execUrl) return;
-  if(DBINIT && !confirm("Ya hay datos en SharePoint (/"+M365.carpeta+"/). La importación los REEMPLAZA. ¿Seguir?")) return;
-  showMsg("d_api_msg","ok","Importando desde Google… no cierres la pestaña.");
-  setSync("busy","importando…");
-  try{
-    const c=await importarDesdeGoogle(execUrl);
-    const resumen=Object.keys(c).map(t=>`${t}: ${c[t]}`).join(" · ");
-    const j=await apiGet(); if(j&&j.ok){ fillSubs(); renderAll(); }
-    setSync("ok");
-    showMsg("d_api_msg","ok",`Importación lista. ${resumen}`);
-  }catch(e){ setSync("err","falló la importación", e.message||String(e)); showMsg("d_api_msg","learn","No se pudo importar: "+(e.message||e)); }
-};
 if($("d_comparar"))$("d_comparar").onclick=async ()=>{
   const execUrl=(prompt("Pegá la URL /exec del Apps Script de Google (solo lectura, para comparar):","")||"").trim();
   if(!execUrl) return;
@@ -5500,9 +5513,7 @@ if(ES_VENTANITA_LOGIN){
   const j=await apiGet();
   if(j&&j.ok){ setSync("ok"); fillSubs(); renderAll(); aplicarModoLecturaCarga(); const faltan=chequearConsistencia(); if(faltan.length) bannerConsistencia(faltan); }
   else if(j&&j.noInicializada){ setSync("err","base no inicializada"); renderAll(); irA("datos");
-    showMsg("d_api_msg","learn", esWriter()
-      ? `La carpeta /${M365.carpeta}/ está vacía. Importá los datos una vez con el botón <b>"Importar desde Google (una vez)"</b> acá arriba.`
-      : `La base todavía no está cargada en SharePoint. Pedile a Raquel que haga la importación.`); }
+    showMsg("d_api_msg","learn", `No se encontraron los datos en SharePoint (carpeta /${M365.carpeta}/). No cargues nada nuevo: revisá la carpeta o recuperá un respaldo (/${M365.carpeta}/backups/).`); }
   else { const mot=j&&j.error?j.error:"sin respuesta"; setSync("err","sin conexión",mot); renderAll(); irA("datos");
     console.warn("apiGet falló:",mot);
     showMsg("d_api_msg","learn",`No pude leer los datos. Motivo: <b>${mot}</b>. Probá "Recargar desde SharePoint".`); }
