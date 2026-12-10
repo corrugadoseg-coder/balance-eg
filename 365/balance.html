@@ -247,6 +247,8 @@ small.note{color:var(--faint);font-size:12px;font-style:italic;font-family:'Spec
 .estado-btn{font-family:inherit;font-size:12px;padding:4px 12px;border-radius:20px;border:1px solid var(--edge);cursor:pointer;transition:.15s}
 .estado-btn.pend{background:#c47f1a;color:#fff;border-color:#c47f1a}
 .estado-btn.pagado{background:var(--paper2);color:var(--ink2);border-color:var(--edge)}
+.estado-btn.venc{background:var(--red);color:#fff;border-color:var(--red);font-weight:600}
+tr.che-venc td{background:var(--redL)}
 /* ---- MODO SOLO LECTURA (lectores): oculta TODO botón de alta/edición/borrado.
    Se deja visible lo de lectura: navegación, filtros, imprimir, exportar y recargar. ---- */
 body.solo-lectura #g_add, body.solo-lectura #g_clear, body.solo-lectura #g_subadd,
@@ -909,7 +911,7 @@ body.solo-lectura #gasto_form_wrap{ display:none !important; }   /* formulario d
       </div>
       <div class="f" style="max-width:220px;margin:0">
         <label>Filtrar</label>
-        <select id="che_filtro"><option value="">Todos</option><option value="No cobrado">Solo no cobrados</option><option value="Cobrado">Solo cobrados</option><option value="electronico">Solo electrónicos</option><option value="fisico">Solo físicos</option></select>
+        <select id="che_filtro"><option value="">Todos</option><option value="No cobrado">Solo no cobrados</option><option value="Vencido">Solo vencidos</option><option value="Cobrado">Solo cobrados</option><option value="electronico">Solo electrónicos</option><option value="fisico">Solo físicos</option></select>
       </div>
     </div>
     <div style="overflow-x:auto"><table id="che_tbl"><tbody></tbody></table></div>
@@ -3939,6 +3941,15 @@ $("che_add").onclick=()=>{
   state.chequesEmit.push(c);
   abrirEditCheque(c.id);
 };
+// Cheque emitido VENCIDO: no cobrado y pasaron 2 días o más desde la fecha de pago.
+// Se calcula solo (no se guarda): compara la fecha de pago con la fecha de hoy (local) cada vez que se dibuja.
+// Cobrado gana siempre.
+function chequeVencido(c){
+  if(!c || c.estado==="Cobrado" || !c.fechaPago)return false;
+  const h=new Date(), lim=new Date(h.getFullYear(),h.getMonth(),h.getDate()-2);
+  const limISO=lim.getFullYear()+"-"+String(lim.getMonth()+1).padStart(2,"0")+"-"+String(lim.getDate()).padStart(2,"0");
+  return c.fechaPago<=limISO;   // hoy − fecha de pago ≥ 2 días
+}
 function drawChequesTabla(){
   const f=$("che_filtro").value;
   const tb=$("che_tbl").querySelector("tbody");
@@ -3953,7 +3964,9 @@ function drawChequesTabla(){
   // así convive con el orden y el ocultado de cobrados viejos.
   const bq=($("che_benef_filtro")?$("che_benef_filtro").value:"").trim().toLowerCase();
   if(bq)base=base.filter(c=>(c.beneficiario||"").toLowerCase().includes(bq));
-  let pend=base.filter(c=>c.estado!=="Cobrado");
+  // vencidos (no cobrados con 2+ días de pasada la fecha de pago): bajan a la sección de abajo y no suman en acumulados
+  let venc=base.filter(chequeVencido);
+  let pend=base.filter(c=>c.estado!=="Cobrado" && !chequeVencido(c));
   let cob =base.filter(c=>c.estado==="Cobrado");
   // ocultar cobrados de hace más de 30 días (salvo que se pida ver "solo cobrados").
   // La cuenta corre desde fechaCobrado (fecha en que se marcó); si no existe (datos viejos), se usa la fecha de pago.
@@ -3965,28 +3978,31 @@ function drawChequesTabla(){
     cob=cob.filter(c=>{ const ref=c.fechaCobrado||c.fechaPago||""; return !ref || ref>=corte; });
     cobOcultos=antes-cob.length;
   }
-  if(f==="No cobrado")cob=[];
-  if(f==="Cobrado")pend=[];
+  if(f==="No cobrado"){ cob=[]; venc=[]; }
+  if(f==="Cobrado"){ pend=[]; venc=[]; }
+  if(f==="Vencido"){ pend=[]; cob=[]; cobOcultos=0; }
 
   // pendientes: por fecha de pago ASCENDENTE (el que vence antes, arriba); sin fecha al fondo
   pend.sort((a,b)=>{ const fa=a.fechaPago||"", fb=b.fechaPago||""; if(!fa&&!fb)return 0; if(!fa)return 1; if(!fb)return -1; return fa.localeCompare(fb); });
+  // vencidos: por fecha de pago ascendente (el más atrasado, arriba)
+  venc.sort((a,b)=>(a.fechaPago||"").localeCompare(b.fechaPago||""));
   // cobrados: los cobrados más recientemente, arriba
   cob.sort((a,b)=>(b.fechaCobrado||b.fechaPago||"").localeCompare(a.fechaCobrado||a.fechaPago||""));
 
-  if(!pend.length && !cob.length && !cobOcultos){ tb.innerHTML=`<tr><td colspan="7"><div class="empty">No hay cheques${(f||bq)?" con ese filtro":" cargados"}.</div></td></tr>`; return; }
+  if(!pend.length && !venc.length && !cob.length && !cobOcultos){ tb.innerHTML=`<tr><td colspan="7"><div class="empty">No hay cheques${(f||bq)?" con ese filtro":" cargados"}.</div></td></tr>`; return; }
 
   // Acumulado que puede entrar al banco a una fecha: TODOS los no cobrados con fecha de pago <= esa fecha
-  // (cualquier no cobrado puede presentarse cualquier día; ignora filtros; los cobrados no suman).
-  const acumDe=(dia)=> state.chequesEmit.reduce((s,c)=> s + ((c.estado!=="Cobrado" && c.fechaPago && c.fechaPago<=dia) ? (c.monto||0) : 0), 0);
-  const filaHTML=(c)=>`<tr>
+  // (cualquier no cobrado puede presentarse cualquier día; ignora filtros; los cobrados y los vencidos no suman).
+  const acumDe=(dia)=> state.chequesEmit.reduce((s,c)=> s + ((c.estado!=="Cobrado" && !chequeVencido(c) && c.fechaPago && c.fechaPago<=dia) ? (c.monto||0) : 0), 0);
+  const filaHTML=(c)=>{ const v=chequeVencido(c); return `<tr${v?' class="che-venc"':''}>
       <td class="l"><span style="font-size:11px">${c.tipo==="fisico"?"Físico":"Electrónico"}</span></td>
       <td class="l">${c.nro||"—"}</td>
       <td class="l">${c.beneficiario||'<span style="color:var(--faint)">—</span>'}</td>
       <td class="l">${c.fechaPago?fechaLinda(c.fechaPago):"—"}</td>
       <td class="num">${money(c.monto)}</td>
-      <td><button class="estado-btn ${c.estado==="Cobrado"?'pagado':'pend'}" data-estch="${c.id}">${c.estado}</button></td>
+      <td><button class="estado-btn ${c.estado==="Cobrado"?'pagado':(v?'venc':'pend')}" data-estch="${c.id}"${v?' title="Vencido: pasaron 2 días o más de la fecha de pago y no se cobró. Click = marcar cobrado"':''}>${v?"Vencido":c.estado}</button></td>
       <td style="white-space:nowrap"><button class="del" data-edch="${c.id}" title="Editar">✎</button> <button class="del" data-delche="${c.id}" title="Borrar">✕</button></td>
-    </tr>`;
+    </tr>`; };
   const cab=(txt,bg,col)=>`<tr><td colspan="7" class="l" style="background:${bg};font-family:'IBM Plex Mono';font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:${col};font-weight:600;padding:6px 10px">${txt}</td></tr>`;
   let h=`<tr><th class="l">Tipo</th><th class="l">N°</th><th class="l">Beneficiario</th><th class="l">Pago</th><th class="num">Monto</th><th>Estado</th><th></th></tr>`;
   // ---- NO COBRADOS (arriba, con acumulado por día) ----
@@ -4001,9 +4017,13 @@ function drawChequesTabla(){
       if(dia)h+=`<tr class="sub-dia"><td class="l" colspan="4" style="text-align:right;font-style:italic;color:var(--ink2)">Puede entrar al banco al ${fechaLinda(dia)} · acumulado no cobrado</td><td class="num" style="font-weight:700;color:#c47f1a">${money(acumDe(dia))}</td><td colspan="2"></td></tr>`;
     }
   }
-  // ---- COBRADOS (debajo, sección propia) ----
-  if(cob.length){
-    h+=cab(`Cobrados (${cob.length})`,"var(--paper2)","var(--ink2)");
+  // ---- ABAJO: VENCIDOS (rojo, rótulo "Vencido") + COBRADOS (gris), sección propia ----
+  if(venc.length || cob.length){
+    const partes=[];
+    if(venc.length)partes.push(`<span style="color:var(--red)">Vencidos (${venc.length})</span>`);
+    if(cob.length)partes.push(`Cobrados (${cob.length})`);
+    h+=cab(partes.join(" · "),"var(--paper2)","var(--ink2)");
+    venc.forEach(c=>{ h+=filaHTML(c); });
     cob.forEach(c=>{ h+=filaHTML(c); });
   }
   if(cobOcultos>0){
@@ -4050,7 +4070,7 @@ $("chm_save").onclick=async ()=>{
 };
 function drawAvisoCaja(){
   const rango=parseInt($("che_rango").value);
-  const noCob=state.chequesEmit.filter(c=>c.estado!=="Cobrado" && c.fechaPago);
+  const noCob=state.chequesEmit.filter(c=>c.estado!=="Cobrado" && c.fechaPago && !chequeVencido(c));   // los vencidos ya no suman
   // ya pueden salir: fecha de pago <= hoy
   const yaSalen=noCob.filter(c=>diasAlVenc(c.fechaPago)<=0);
   // por venir: fecha futura dentro del rango
@@ -4064,9 +4084,10 @@ function drawAvisoCaja(){
   // conteo general de cheques emitidos (solo cantidades, sin montos)
   const chTot=state.chequesEmit.length;
   const chCob=state.chequesEmit.filter(c=>c.estado==="Cobrado").length;
-  const chSin=chTot-chCob;
+  const chVenc=state.chequesEmit.filter(chequeVencido).length;
+  const chSin=chTot-chCob-chVenc;
   $("che_aviso").innerHTML=
-    `<div class="led"><div class="l">Cheques emitidos</div><div class="v">${chTot}</div><div class="sub">${chCob} cobrado(s) · ${chSin} sin cobrar</div></div>
+    `<div class="led"><div class="l">Cheques emitidos</div><div class="v">${chTot}</div><div class="sub">${chCob} cobrado(s) · ${chSin} sin cobrar${chVenc?` · <span style="color:var(--red)">${chVenc} vencido(s)</span>`:""}</div></div>
      <div class="led"><div class="l">Cheques — ya pueden salir</div><div class="v ${totalYa>0?'neg':''}">${money0(totalYa)}</div><div class="sub">${yaSalen.length} cheque(s) no cobrados</div></div>
      <div class="led"><div class="l">Cheques — por venir (${rango}d)</div><div class="v">${money0(totalVen)}</div><div class="sub">${porVenir.length} cheque(s)</div></div>
      <div class="led"><div class="l">Servicios — ya / por venir</div><div class="v">${money0(servYa)} / ${money0(servVen)}</div><div class="sub">pendientes</div></div>
